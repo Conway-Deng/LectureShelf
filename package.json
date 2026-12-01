@@ -1,0 +1,13 @@
+{
+  "name": "lectureshelf",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-isolation=none \"test/*.test.mjs\"",
+    "build": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
+  }
+}
