@@ -1,0 +1,389 @@
+// importFiles: batch import of course materials.
+// Original bytes are stored once per (courseId, hash). Versions are
+// immutable. An import never flips an existing activeHash; new hashes for
+// an existing file name become candidates that the user must confirm via
+// applyCandidate. A fresh file name becomes active immediately because
+// there is no earlier version to displace.
+//
+// A single batch may contain the same name with different bytes: every
+// distinct hash is stored as an immutable version; the first distinct
+// hash for a fresh name becomes active and later hashes become
+// candidates. Byte-identical repeats inside the batch are deduplicated
+// against the versions already staged in the same transaction.
+//
+// Record layout (keys composed in shelf-core):
+//   courses  courseId                      -> { id, name, createdAt }
+//   blobs    courseId~hash                 -> Uint8Array (original bytes)
+//   entries  courseId~fileName             -> { courseId, fileName, activeHash, versions: [hash], pendingHashes: [hash] }
+//   versions courseId~fileName~hash        -> { key, courseId, fileName, hash, size, createdAt }
+
+import {
+  blobKeyFor,
+  entryKeyFor,
+  normalizeFile,
+  nowStamp,
+  sha256Hex,
+  shortHash,
+  versionKeyFor,
+} from './shelf-core.mjs';
+
+const MAX_BATCH = 2000;
+
+function pendingHashesFor(entry) {
+  // Older entries did not record decisions. Their first version was active on import.
+  return entry.pendingHashes ?? entry.versions.slice(1).filter((hash) => hash !== entry.activeHash);
+}
+
+// Abort helper: prefers the backend transaction's public abort()
+// (which must settle the transaction) and falls back to the raw
+// IndexedDB transaction handle. Never throws: the original error is
+// always the one reported to the caller. The transaction's done
+// promise is expected to reject on abort; that rejection is observed
+// here so it can never surface as an unhandled rejection.
+async function abortTransaction(txn) {
+  if (typeof txn.abort === 'function') {
+    try {
+      await txn.abort();
+    } catch {
+      /* already settled */
+    }
+  } else {
+    const tx = txn._internal?.tx;
+    if (tx && typeof tx.abort === 'function') {
+      try { tx.abort(); } catch { /* already settled */ }
+    }
+  }
+  await txn.done?.catch(() => { /* expected on the abort path */ });
+}
+
+export async function importFiles(backend, courseId, files, options = {}) {
+  validateBackend(backend);
+  if (typeof courseId !== 'string' || courseId === '') {
+    throw new TypeError('courseId is required');
+  }
+  if (files === null || files === undefined) {
+    files = [];
+  }
+  const iterable = typeof files[Symbol.iterator] === 'function';
+  if (!iterable) {
+    throw new TypeError('files must be iterable');
+  }
+  if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) {
+    throw new TypeError('options.signal must be an AbortSignal');
+  }
+  const normalized = Array.from(files, normalizeFile);
+  if (normalized.length === 0) {
+    throw new RangeError('nothing to import: batch is empty');
+  }
+  if (normalized.length > MAX_BATCH) {
+    throw new RangeError(`batch too large: max ${MAX_BATCH} files`);
+  }
+  // Hash before the transaction (pure CPU, keeps the txn short) and
+  // bail before any writes if already cancelled.
+  if (options.signal?.aborted) {
+    const err = new Error('import cancelled before any writes');
+    err.name = 'ImportCancelled';
+    throw err;
+  }
+  const hashed = [];
+  for (const item of normalized) {
+    hashed.push({ ...item, hash: await sha256Hex(item.bytes) });
+  }
+  // Group by name, preserving first-seen order so "first distinct hash
+  // becomes active" is the user's selection order.
+  const byName = new Map();
+  for (const item of hashed) {
+    if (!byName.has(item.name)) byName.set(item.name, []);
+    byName.get(item.name).push(item);
+  }
+
+  const stores = ['courses', 'blobs', 'versions', 'entries'];
+  const txn = backend.transaction(stores, { signal: options.signal });
+  const stamp = nowStamp();
+  const candidates = [];
+  const imported = [];
+  const reused = [];
+  try {
+    const course = await txn.get('courses', courseId);
+    if (course === undefined || course === null) {
+      throw new Error(`unknown course: ${courseId}`);
+    }
+    for (const [fileName, items] of byName) {
+      const entryKey = entryKeyFor(courseId, fileName);
+      const prior = await txn.get('entries', entryKey);
+      const existedBeforeBatch = prior !== undefined && prior !== null;
+      const versions = existedBeforeBatch && Array.isArray(prior.versions)
+        ? prior.versions.slice()
+        : [];
+      const pendingHashes = existedBeforeBatch ? [...pendingHashesFor(prior)] : [];
+      let activeHash = existedBeforeBatch ? prior.activeHash : null;
+      // A name that did not exist before this batch: its first distinct
+      // hash becomes active. Otherwise the pointer never moves here.
+      let freshName = !existedBeforeBatch;
+      for (const item of items) {
+        if (versions.includes(item.hash)) {
+          // Immutable version already recorded (from history or earlier
+          // in this same batch): reuse it. Active pointer stays put.
+          reused.push({ fileName, hash: item.hash, activeHash });
+          continue;
+        }
+        const versionKey = versionKeyFor(courseId, fileName, item.hash);
+        await txn.put('versions', versionKey, {
+          key: versionKey,
+          courseId,
+          fileName,
+          hash: item.hash,
+          size: item.bytes.byteLength,
+          createdAt: stamp,
+        });
+        versions.push(item.hash);
+        if (freshName) {
+          freshName = false;
+          activeHash = item.hash;
+          imported.push({ fileName, hash: item.hash, activeHash });
+        } else {
+          pendingHashes.push(item.hash);
+          candidates.push({
+            courseId,
+            fileName,
+            hash: item.hash,
+            shortHash: shortHash(item.hash),
+            size: item.bytes.byteLength,
+            activeHash,
+          });
+        }
+      }
+      await txn.put('entries', entryKey, {
+        courseId,
+        fileName,
+        activeHash,
+        versions,
+        pendingHashes,
+      });
+      // Bytes are written per scope+hash. Writing unconditionally keeps
+      // the flow simple; overwriting identical content is a no-op for
+      // IndexedDB and keeps byte-equality invariants easy to assert.
+      for (const item of items) {
+        await txn.put('blobs', blobKeyFor(courseId, item.hash), item.bytes);
+      }
+    }
+    await txn.done;
+  } catch (error) {
+    // Roll back anything the transaction has staged and wait for the
+    // transaction to actually settle before reporting the failure.
+    await abortTransaction(txn);
+    throw error;
+  }
+  return {
+    courseId,
+    count: hashed.length,
+    imported,
+    reused,
+    candidates,
+  };
+}
+
+// Resolve one candidate. Only an explicit activation flips the pointer.
+export async function applyCandidate(backend, courseId, fileName, hash, options = {}) {
+  validateBackend(backend);
+  if (typeof courseId !== 'string' || courseId === '') {
+    throw new TypeError('courseId is required');
+  }
+  if (typeof fileName !== 'string' || fileName === '') {
+    throw new TypeError('fileName is required');
+  }
+  if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) {
+    throw new TypeError('hash must be a lowercase sha-256 hex string');
+  }
+  if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) {
+    throw new TypeError('options.signal must be an AbortSignal');
+  }
+  const txn = backend.transaction(['courses', 'blobs', 'versions', 'entries'], { signal: options.signal });
+  try {
+    const course = await txn.get('courses', courseId);
+    if (course === undefined || course === null) {
+      throw new Error(`unknown course: ${courseId}`);
+    }
+    const entryKey = entryKeyFor(courseId, fileName);
+    const entry = await txn.get('entries', entryKey);
+    if (entry === undefined || entry === null) {
+      throw new Error(`unknown file entry: ${fileName}`);
+    }
+    const version = await txn.get('versions', versionKeyFor(courseId, fileName, hash));
+    if (version === undefined || version === null) {
+      throw new Error(`unknown version: ${fileName} @ ${hash}`);
+    }
+    if (!entry.versions.includes(hash)) {
+      throw new Error(`version not registered for entry: ${fileName} @ ${hash}`);
+    }
+    const pendingHashes = pendingHashesFor(entry);
+    if (!pendingHashes.includes(hash)) {
+      throw new Error(`version is no longer pending for entry: ${fileName} @ ${hash}`);
+    }
+    const updated = {
+      ...entry,
+      activeHash: options.keepCurrent ? entry.activeHash : hash,
+      pendingHashes: pendingHashes.filter((pendingHash) => pendingHash !== hash),
+    };
+    await txn.put('entries', entryKey, updated);
+    await txn.done;
+    return updated;
+  } catch (error) {
+    await abortTransaction(txn);
+    throw error;
+  }
+}
+
+export async function getActiveBytes(backend, courseId, fileName) {
+  validateBackend(backend);
+  const txn = backend.transaction(['courses', 'blobs', 'entries'], {});
+  const entry = await txn.get('entries', entryKeyFor(courseId, fileName));
+  if (entry === undefined || entry === null) {
+    throw new Error(`unknown file entry: ${fileName}`);
+  }
+  const bytes = await txn.get('blobs', blobKeyFor(courseId, entry.activeHash));
+  if (!(bytes instanceof Uint8Array)) {
+    throw new Error(`original bytes missing for ${fileName}`);
+  }
+  await txn.done;
+  return bytes;
+}
+
+export async function getVersionBytes(backend, courseId, fileName, hash) {
+  validateBackend(backend);
+  if (!/^[0-9a-f]{64}$/.test(hash)) {
+    throw new TypeError('hash must be a lowercase sha-256 hex string');
+  }
+  const txn = backend.transaction(['courses', 'versions', 'blobs'], {});
+  const version = await txn.get('versions', versionKeyFor(courseId, fileName, hash));
+  if (version === undefined || version === null) {
+    throw new Error(`unknown version: ${fileName} @ ${hash}`);
+  }
+  const bytes = await txn.get('blobs', blobKeyFor(courseId, hash));
+  if (!(bytes instanceof Uint8Array)) {
+    throw new Error(`original bytes missing for ${fileName} @ ${hash}`);
+  }
+  await txn.done;
+  return bytes;
+}
+
+// Reload and course switches restore the persisted confirmation queue.
+export async function listPendingCandidates(backend, courseId) {
+  validateBackend(backend);
+  if (typeof courseId !== 'string' || courseId === '') {
+    throw new TypeError('courseId is required');
+  }
+  const txn = backend.transaction(['courses', 'entries', 'versions'], {});
+  try {
+    const course = await txn.get('courses', courseId);
+    if (course === undefined || course === null) {
+      throw new Error(`unknown course: ${courseId}`);
+    }
+    const all = await txn.getAll?.('entries');
+    const candidates = [];
+    if (Array.isArray(all)) {
+      for (const entry of all) {
+        if (!entry || entry.courseId !== courseId || !Array.isArray(entry.versions)) {
+          continue;
+        }
+        for (const hash of pendingHashesFor(entry)) {
+          const version = await txn.get('versions', versionKeyFor(courseId, entry.fileName, hash));
+          if (version !== undefined && version !== null) {
+            candidates.push({
+              courseId,
+              fileName: entry.fileName,
+              hash,
+              shortHash: shortHash(hash),
+              size: version.size,
+              createdAt: version.createdAt,
+              activeHash: entry.activeHash,
+            });
+          }
+        }
+      }
+    }
+    await txn.done;
+    return candidates.sort((a, b) =>
+      a.fileName.localeCompare(b.fileName) || a.createdAt.localeCompare(b.createdAt));
+  } catch (error) {
+    await abortTransaction(txn);
+    throw error;
+  }
+}
+
+export async function listCourseEntries(backend, courseId) {
+  validateBackend(backend);
+  const txn = backend.transaction(['courses', 'entries'], {});
+  const course = await txn.get('courses', courseId);
+  if (course === undefined || course === null) {
+    throw new Error(`unknown course: ${courseId}`);
+  }
+  const all = await txn.getAll?.('entries');
+  let entries;
+  if (Array.isArray(all)) {
+    entries = all.filter((e) => e && e.courseId === courseId);
+  } else {
+    entries = [];
+  }
+  await txn.done;
+  return entries.sort((a, b) => a.fileName.localeCompare(b.fileName));
+}
+
+export async function listVersions(backend, courseId, fileName) {
+  validateBackend(backend);
+  const txn = backend.transaction(['courses', 'versions', 'entries'], {});
+  const entry = await txn.get('entries', entryKeyFor(courseId, fileName));
+  if (entry === undefined || entry === null) {
+    throw new Error(`unknown file entry: ${fileName}`);
+  }
+  const versions = [];
+  for (const hash of entry.versions) {
+    const version = await txn.get('versions', versionKeyFor(courseId, fileName, hash));
+    if (version !== undefined && version !== null) {
+      versions.push(version);
+    }
+  }
+  await txn.done;
+  return versions.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export function validateBackend(backend) {
+  if (!backend || typeof backend.transaction !== 'function') {
+    throw new TypeError('backend must provide transaction()');
+  }
+}
+
+export async function ensureCourse(backend, courseName) {
+  validateBackend(backend);
+  if (typeof courseName !== 'string' || courseName.trim() === '' || courseName.length > 255) {
+    throw new TypeError('courseName is required');
+  }
+  const txn = backend.transaction(['courses'], {});
+  // Sequential scan is fine: the number of courses is small.
+  const all = await txn.getAll?.('courses');
+  let match = null;
+  if (Array.isArray(all)) {
+    match = all.find((c) => c && c.name === courseName.trim()) ?? null;
+  }
+  if (match) {
+    await txn.done;
+    return { courseId: match.id, created: false };
+  }
+  const courseId = `c_${globalThis.crypto.randomUUID()}`;
+  await txn.put('courses', courseId, {
+    id: courseId,
+    name: courseName.trim(),
+    createdAt: nowStamp(),
+  });
+  await txn.done;
+  return { courseId, created: true };
+}
+
+export async function listCourses(backend) {
+  validateBackend(backend);
+  const txn = backend.transaction(['courses'], {});
+  const all = await txn.getAll?.('courses');
+  await txn.done;
+  const courses = Array.isArray(all) ? all.filter((c) => c && c.id && c.name) : [];
+  return courses.sort((a, b) => a.name.localeCompare(b.name));
+}

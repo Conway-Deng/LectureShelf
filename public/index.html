@@ -10,7 +10,50 @@
   <main class="shell">
     <h1>Lecture Shelf</h1>
     <p id="build-id" class="build-id">loading build id&hellip;</p>
-    <p class="note">Local study shelf. Import materials, read them, keep the receipts.</p>
+    <p class="note">Local study shelf. Import materials, keep the original bytes.</p>
+
+    <section id="app" class="app" hidden aria-live="polite">
+      <section class="courses card">
+        <h2>Courses</h2>
+        <form id="course-form" class="course-form">
+          <label>
+            <span>Course name</span>
+            <input id="course-name" name="courseName" type="text" maxlength="255" required autocomplete="off" placeholder="e.g. Data Structures">
+          </label>
+          <button type="submit" id="course-create">Select or create course</button>
+        </form>
+        <label class="course-select-label">
+          <span>Active course</span>
+          <select id="course-select" aria-label="Active course"></select>
+        </label>
+      </section>
+
+      <section class="import card" aria-labelledby="import-heading">
+        <h2 id="import-heading">Import files</h2>
+        <p class="hint">Choose the course above, pick multiple files, then confirm. Duplicate bytes are stored once. Same name + different bytes (even inside one batch) becomes a candidate version &mdash; the active version only changes when you confirm it.</p>
+        <input id="file-input" type="file" multiple>
+        <div id="pending-files" class="pending-files" hidden></div>
+        <div class="import-actions">
+          <button id="import-confirm" type="button" disabled>Confirm import</button>
+          <button id="import-cancel" type="button" class="secondary" hidden>Cancel import</button>
+        </div>
+        <p id="import-status" class="status" role="status"></p>
+      </section>
+
+      <section id="candidates" class="candidates card" hidden>
+        <h2>Candidate versions</h2>
+        <p class="hint">A file with the same name but different bytes was imported. Confirm a candidate to make it the active version; every old version stays retrievable.</p>
+        <ul id="candidate-list" class="candidate-list"></ul>
+      </section>
+
+      <section id="library" class="library card" hidden>
+        <h2>Course materials</h2>
+        <ul id="entry-list" class="entry-list"></ul>
+      </section>
+    </section>
+
+    <p id="app-error" class="error" hidden></p>
+
     <section class="samples">
       <h2>Public samples</h2>
       <ul>

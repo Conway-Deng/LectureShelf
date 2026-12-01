@@ -1,0 +1,437 @@
+// T1 acceptance tests: importFiles semantics over a transactional backend.
+// Every test below exercises the real import pipeline (hashing, staging,
+// commit/abort), not a mock of its outcomes.
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createBackend } from './shelf-backend-node.mjs';
+import {
+  applyCandidate,
+  ensureCourse,
+  getActiveBytes,
+  getVersionBytes,
+  importFiles,
+  listCourseEntries,
+  listPendingCandidates,
+  listVersions,
+} from '../src/shelf-import.mjs';
+import { blobKeyFor, entryKeyFor, sha256Hex } from '../src/shelf-core.mjs';
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const bytes = (s) => enc.encode(s);
+
+async function setup(courseName = 'Biology 101') {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, courseName);
+  return { backend, courseId };
+}
+
+test('batch import stores originals, dedupes identical bytes per course scope', async () => {
+  const { backend, courseId } = await setup();
+  const original = bytes('lecture 1 original text');
+  const sameBytes = bytes('lecture 1 original text'); // distinct buffer, same content
+  const result = await importFiles(backend, courseId, [
+    { name: 'lecture1.txt', bytes: original },
+    { name: 'lecture1-copy.txt', bytes: sameBytes },
+    { name: 'lecture2.txt', bytes: bytes('other content') },
+  ]);
+  assert.equal(result.imported.length, 3);
+  assert.equal(result.candidates.length, 0);
+  // Byte-identical content is stored once per scope even though two names
+  // reference it.
+  const hash = await sha256Hex(original);
+  const stored = await readBlob(backend, courseId, hash);
+  assert.deepEqual(stored, original);
+  // Both names resolve to the same original bytes.
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'lecture1.txt'), original);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'lecture1-copy.txt'), original);
+});
+
+test('reusing an input buffer during import preserves both originals and their hash', async (t) => {
+  const original = Uint8Array.of(1, 2, 3);
+  for (const kind of ['Uint8Array subarray', 'ArrayBuffer']) {
+    await t.test(kind, async () => {
+      const { backend, courseId } = await setup();
+      const { imported: [{ hash }] } = await importFiles(backend, courseId, [
+        { name: 'original.txt', bytes: original },
+      ]);
+      const inputView = kind === 'Uint8Array subarray'
+        ? Uint8Array.of(255, ...original, 254).subarray(1, 4)
+        : new Uint8Array(original);
+      const input = kind === 'ArrayBuffer' ? inputView.buffer : inputView;
+
+      const pending = importFiles(backend, courseId, [{ name: 'copy.txt', bytes: input }]);
+      inputView[0] = 9;
+      const { imported: [copy] } = await pending;
+      assert.equal(copy.hash, hash);
+      for (const name of ['original.txt', 'copy.txt']) {
+        const stored = await getVersionBytes(backend, courseId, name, hash);
+        assert.deepEqual(stored, original, name);
+        assert.equal(await sha256Hex(stored), hash, name);
+      }
+    });
+  }
+});
+
+test('same name with different bytes becomes a candidate; only confirmation switches the active version', async () => {
+  const { backend, courseId } = await setup();
+  const v1 = bytes('version one');
+  const first = await importFiles(backend, courseId, [{ name: 'notes.txt', bytes: v1 }]);
+  assert.equal(first.imported.length, 1);
+  const v2 = bytes('version two - different bytes');
+  const second = await importFiles(backend, courseId, [{ name: 'notes.txt', bytes: v2 }]);
+  // Candidate reported, active version untouched.
+  assert.equal(second.candidates.length, 1);
+  const candidate = second.candidates[0];
+  assert.equal(candidate.fileName, 'notes.txt');
+  assert.equal(candidate.hash, await sha256Hex(v2));
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'notes.txt'), v1);
+  // Old version still retrievable before and after confirmation.
+  assert.deepEqual(await getVersionBytes(backend, courseId, 'notes.txt', candidate.hash), v2);
+  await applyCandidate(backend, courseId, 'notes.txt', candidate.hash);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'notes.txt'), v2);
+  assert.deepEqual(await getVersionBytes(backend, courseId, 'notes.txt', first.imported[0].hash), v1);
+  const versions = await listVersions(backend, courseId, 'notes.txt');
+  assert.equal(versions.length, 2);
+});
+
+test('re-importing an already known version reuses it and never flips the pointer', async () => {
+  const { backend, courseId } = await setup();
+  const v1 = bytes('first');
+  const v2 = bytes('second');
+  await importFiles(backend, courseId, [{ name: 'a.txt', bytes: v1 }]);
+  await importFiles(backend, courseId, [{ name: 'a.txt', bytes: v2 }]);
+  const third = await importFiles(backend, courseId, [{ name: 'a.txt', bytes: v1 }]);
+  assert.equal(third.reused.length, 1);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'a.txt'), v1);
+});
+
+test('a fresh name becomes active immediately; hash reuse across names shares one original', async () => {
+  const { backend, courseId } = await setup();
+  const content = bytes('shared content');
+  await importFiles(backend, courseId, [{ name: 'one.md', bytes: content }]);
+  await importFiles(backend, courseId, [{ name: 'two.md', bytes: content }]);
+  const entries = await listCourseEntries(backend, courseId);
+  assert.deepEqual(entries.map((e) => e.fileName), ['one.md', 'two.md']);
+  for (const entry of entries) {
+    assert.equal(entry.versions.length, 1);
+  }
+});
+
+test('same name with different bytes inside one batch: all versions stored, first becomes active, later ones are candidates', async () => {
+  const { backend, courseId } = await setup('Mixed Batch 100');
+  const v1 = bytes('same-name variant one');
+  const v2 = bytes('same-name variant two');
+  const v3 = bytes('same-name variant two'); // byte-identical repeat of v2
+  const result = await importFiles(backend, courseId, [
+    { name: 'notes.txt', bytes: v1 },
+    { name: 'notes.txt', bytes: v2 },
+    { name: 'notes.txt', bytes: v3 },
+    { name: 'other.txt', bytes: bytes('unrelated') },
+  ]);
+  // v1 is the first distinct hash for a fresh name: active immediately.
+  assert.equal(result.imported.length, 2);
+  assert.equal(result.imported[0].fileName, 'notes.txt');
+  assert.equal(result.imported[0].hash, await sha256Hex(v1));
+  // v2 is a candidate; its byte-identical repeat v3 is deduped to reuse.
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.candidates[0].fileName, 'notes.txt');
+  assert.equal(result.candidates[0].hash, await sha256Hex(v2));
+  assert.equal(result.candidates[0].courseId, courseId);
+  assert.equal(result.reused.length, 1);
+  assert.equal(result.reused[0].fileName, 'notes.txt');
+  // Both distinct versions exist and are retrievable; active is v1.
+  const versions = await listVersions(backend, courseId, 'notes.txt');
+  assert.equal(versions.length, 2);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'notes.txt'), v1);
+  assert.deepEqual(await getVersionBytes(backend, courseId, 'notes.txt', await sha256Hex(v2)), v2);
+  // Exactly one original is stored for the duplicated bytes v2==v3.
+  const entries = await listCourseEntries(backend, courseId);
+  const notes = entries.find((e) => e.fileName === 'notes.txt');
+  assert.equal(notes.versions.length, 2);
+  // Confirmation flips the pointer only when explicitly requested.
+  await applyCandidate(backend, courseId, 'notes.txt', await sha256Hex(v2));
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'notes.txt'), v2);
+  assert.deepEqual(await getVersionBytes(backend, courseId, 'notes.txt', await sha256Hex(v1)), v1);
+});
+
+test('same name with different bytes in one batch against existing history: pointer never auto-flips', async () => {
+  const { backend, courseId } = await setup('Mixed Batch 200');
+  const v1 = bytes('history version');
+  await importFiles(backend, courseId, [{ name: 'doc.txt', bytes: v1 }]);
+  const v2 = bytes('new variant a');
+  const v3 = bytes('new variant b');
+  const result = await importFiles(backend, courseId, [
+    { name: 'doc.txt', bytes: v2 },
+    { name: 'doc.txt', bytes: v3 },
+  ]);
+  assert.equal(result.imported.length, 0);
+  assert.equal(result.candidates.length, 2);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'doc.txt'), v1);
+  const versions = await listVersions(backend, courseId, 'doc.txt');
+  assert.equal(versions.length, 3);
+  for (const v of [v2, v3]) {
+    assert.deepEqual(await getVersionBytes(backend, courseId, 'doc.txt', await sha256Hex(v)), v);
+  }
+});
+
+test('reload recovery: all records survive a backend reopen simulation and bytes compare equal', async () => {
+  // The Node backend is in-memory per instance; "reload" is modeled by
+  // re-reading every record through fresh transactions after the import
+  // session ends, which is the same read path a page reload takes.
+  const { backend, courseId } = await setup('Chemistry 201');
+  const batch = [
+    { name: 'a.txt', bytes: bytes('alpha bytes') },
+    { name: 'b.txt', bytes: bytes('beta bytes') },
+    { name: 'c.txt', bytes: bytes('beta bytes') }, // byte duplicate of b
+    { name: 'd.txt', bytes: bytes('delta bytes') },
+  ];
+  const result = await importFiles(backend, courseId, batch);
+  assert.equal(result.imported.length, 4);
+  // Simulate reload: re-open read transactions and verify course
+  // ownership, versions, pointers and byte equality.
+  const entries = await listCourseEntries(backend, courseId);
+  assert.equal(entries.length, 4);
+  for (const item of batch) {
+    const entry = entries.find((e) => e.fileName === item.name);
+    assert.ok(entry, `missing entry after reload: ${item.name}`);
+    assert.equal(entry.courseId, courseId);
+    const stored = await getActiveBytes(backend, courseId, item.name);
+    assert.deepEqual(stored, item.bytes, `byte mismatch after reload: ${item.name}`);
+  }
+  // Duplicate content is stored once.
+  const bHash = await sha256Hex(bytes('beta bytes'));
+  const blob = await readBlob(backend, courseId, bHash);
+  assert.deepEqual(blob, bytes('beta bytes'));
+  // Reload also restores the pending-candidate queue from records.
+  const pending = await listPendingCandidates(backend, courseId);
+  assert.equal(pending.length, 0);
+});
+
+test('reload restores pending candidates scoped to their course after a same-name batch', async () => {
+  const backend = await createBackend();
+  const a = await ensureCourse(backend, 'Math A');
+  const b = await ensureCourse(backend, 'Math B');
+  const v1 = bytes('shared variant one');
+  const v2 = bytes('shared variant two');
+  // Both courses import the same name with the same two byte variants.
+  await importFiles(backend, a.courseId, [{ name: 'quiz.txt', bytes: v1 }, { name: 'quiz.txt', bytes: v2 }]);
+  await importFiles(backend, b.courseId, [{ name: 'quiz.txt', bytes: v1 }, { name: 'quiz.txt', bytes: v2 }]);
+  // Reload: candidate queues are re-derived from persisted records and
+  // are strictly per-course.
+  const pendingA = await listPendingCandidates(backend, a.courseId);
+  const pendingB = await listPendingCandidates(backend, b.courseId);
+  assert.equal(pendingA.length, 1);
+  assert.equal(pendingB.length, 1);
+  assert.equal(pendingA[0].courseId, a.courseId);
+  assert.equal(pendingB[0].courseId, b.courseId);
+  assert.equal(pendingA[0].hash, await sha256Hex(v2));
+  // Confirming A's candidate must not touch B's pointer.
+  await applyCandidate(backend, a.courseId, 'quiz.txt', pendingA[0].hash);
+  assert.deepEqual(await getActiveBytes(backend, a.courseId, 'quiz.txt'), v2);
+  assert.deepEqual(await getActiveBytes(backend, b.courseId, 'quiz.txt'), v1);
+  const stillPendingB = await listPendingCandidates(backend, b.courseId);
+  assert.equal(stillPendingB.length, 1);
+  assert.equal(stillPendingB[0].courseId, b.courseId);
+});
+
+test('candidate decisions persist while every stored version remains retrievable', async () => {
+  const { backend, courseId } = await setup();
+  const fileName = 'week-1.txt';
+  const originals = ['original', 'kept in history', 'chosen', 'still pending'].map(bytes);
+  const [originalHash, dismissedHash, chosenHash, pendingHash] = await Promise.all(originals.map(sha256Hex));
+  await importFiles(backend, courseId, originals.map((data) => ({ name: fileName, bytes: data })));
+
+  // Simulate an entry written by the older schema before recording decisions.
+  const txn = backend.transaction(['entries']);
+  const key = entryKeyFor(courseId, fileName);
+  const legacy = await txn.get('entries', key);
+  delete legacy.pendingHashes;
+  await txn.put('entries', key, legacy);
+  await txn.done;
+  const pending = async () => (await listPendingCandidates(backend, courseId)).map(({ hash }) => hash);
+  assert.deepEqual(await pending(), [dismissedHash, chosenHash, pendingHash]);
+  await applyCandidate(backend, courseId, fileName, dismissedHash, { keepCurrent: true });
+  assert.deepEqual(await getActiveBytes(backend, courseId, fileName), originals[0]);
+  assert.deepEqual(await pending(), [chosenHash, pendingHash]);
+  await applyCandidate(backend, courseId, fileName, chosenHash);
+  assert.deepEqual(await getActiveBytes(backend, courseId, fileName), originals[2]);
+  assert.deepEqual(await pending(), [pendingHash]);
+
+  await importFiles(backend, courseId, originals.map((data) => ({ name: fileName, bytes: data })));
+  await assert.rejects(applyCandidate(backend, courseId, fileName, originalHash), /no longer pending/);
+  assert.deepEqual(await pending(), [pendingHash]);
+  const hashes = [originalHash, dismissedHash, chosenHash, pendingHash];
+  for (const [index, hash] of hashes.entries()) {
+    assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), originals[index]);
+  }
+});
+
+test('a legacy entry with a replacement active only restores the remaining possible candidates', async () => {
+  const { backend, courseId } = await setup();
+  const fileName = 'legacy.txt';
+  const versions = ['original active', 'replacement active', 'pending'].map(bytes);
+  const [, replacementHash, pendingHash] = await Promise.all(versions.map(sha256Hex));
+  await importFiles(backend, courseId, versions.map((data) => ({ name: fileName, bytes: data })));
+  const txn = backend.transaction(['entries']);
+  const key = entryKeyFor(courseId, fileName);
+  const legacy = await txn.get('entries', key);
+  delete legacy.pendingHashes;
+  legacy.activeHash = replacementHash;
+  await txn.put('entries', key, legacy);
+  await txn.done;
+  assert.deepEqual((await listPendingCandidates(backend, courseId)).map(({ hash }) => hash), [pendingHash]);
+});
+
+test('mid-transaction abort rolls back the whole batch: no partial records, existing data intact', async () => {
+  const { backend, courseId } = await setup('Physics 301');
+  const existing = bytes('existing material');
+  await importFiles(backend, courseId, [{ name: 'keep.txt', bytes: existing }]);
+  const before = await listCourseEntries(backend, courseId);
+  // A second backend stands in for the same store: setup writes commit
+  // first, then the import transaction is forced to abort after its
+  // first staged put().
+  const failing = await createBackend({ injectFailure: () => true });
+  const { courseId: courseId2 } = await ensureCourse(failing, 'Physics 301');
+  await importFiles(failing, courseId2, [{ name: 'keep.txt', bytes: existing }]);
+  // Arm the abort now: the next transaction fails after its first put,
+  // while the writes above are already committed and must survive.
+  failing.setFailAfterPuts(1);
+  const attempt = [
+    { name: 'new1.txt', bytes: bytes('new one') },
+    { name: 'new2.txt', bytes: bytes('new two') },
+  ];
+  await assert.rejects(
+    () => importFiles(failing, courseId2, attempt),
+    /aborted|injected failure|transaction/i,
+  );
+  const entriesAfter = await listCourseEntries(failing, courseId2);
+  assert.equal(entriesAfter.length, 1);
+  assert.equal(entriesAfter[0].fileName, 'keep.txt');
+  assert.deepEqual(await getActiveBytes(failing, courseId2, 'keep.txt'), existing);
+  // Original backend state is untouched as well.
+  assert.deepEqual(await listCourseEntries(backend, courseId), before);
+});
+
+test('mid-transaction abort in a same-name mixed batch leaves no partial versions', async () => {
+  const failing = await createBackend({ injectFailure: () => true });
+  const { courseId } = await ensureCourse(failing, 'Rollback 401');
+  const v1 = bytes('stable version');
+  await importFiles(failing, courseId, [{ name: 'doc.txt', bytes: v1 }]);
+  failing.setFailAfterPuts(1);
+  await assert.rejects(
+    () => importFiles(failing, courseId, [
+      { name: 'doc.txt', bytes: bytes('cand one') },
+      { name: 'doc.txt', bytes: bytes('cand two') },
+    ]),
+    /aborted|injected failure|transaction/i,
+  );
+  // Neither candidate version, nor a pointer move, nor an extra original
+  // may survive the aborted batch.
+  const versions = await listVersions(failing, courseId, 'doc.txt');
+  assert.equal(versions.length, 1);
+  assert.deepEqual(await getActiveBytes(failing, courseId, 'doc.txt'), v1);
+  const entries = await listCourseEntries(failing, courseId);
+  assert.equal(entries.length, 1);
+});
+
+test('user cancellation via AbortSignal rejects before any writes land', async () => {
+  const { backend, courseId } = await setup();
+  const controller = new AbortController();
+  const promise = importFiles(
+    backend,
+    courseId,
+    [{ name: 'x.txt', bytes: bytes('cancel me') }],
+    { signal: controller.signal },
+  );
+  controller.abort();
+  await assert.rejects(promise, /cancel|abort/i);
+  assert.deepEqual(await listCourseEntries(backend, courseId), []);
+});
+
+test('user cancellation via AbortSignal during a same-name batch writes nothing', async () => {
+  const { backend, courseId } = await setup('Cancel 501');
+  await importFiles(backend, courseId, [{ name: 'base.txt', bytes: bytes('base') }]);
+  const controller = new AbortController();
+  const promise = importFiles(backend, courseId, [
+    { name: 'base.txt', bytes: bytes('variant one') },
+    { name: 'other.txt', bytes: bytes('other') },
+  ], { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(promise, /cancel|abort/i);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'base.txt'), bytes('base'));
+  const entries = await listCourseEntries(backend, courseId);
+  assert.equal(entries.length, 1);
+});
+
+test('empty batches, empty files and unknown courses fail loudly', async () => {
+  const { backend, courseId } = await setup();
+  await assert.rejects(() => importFiles(backend, courseId, []), /empty/i);
+  await assert.rejects(
+    () => importFiles(backend, courseId, [{ name: 'empty.txt', bytes: new Uint8Array() }]),
+    /empty file/i,
+  );
+  await assert.rejects(
+    () => importFiles(backend, courseId + '-nope', [{ name: 'a.txt', bytes: bytes('x') }]),
+    /unknown course/i,
+  );
+});
+
+test('listPendingCandidates scopes strictly to one course and rejects unknown courses', async () => {
+  const backend = await createBackend();
+  const a = await ensureCourse(backend, 'Scope A');
+  const b = await ensureCourse(backend, 'Scope B');
+  await importFiles(backend, a.courseId, [
+    { name: 'n.txt', bytes: bytes('a1') },
+  ]);
+  await importFiles(backend, a.courseId, [
+    { name: 'n.txt', bytes: bytes('a2') },
+    { name: 'm.txt', bytes: bytes('shared-bytes') },
+  ]);
+  await importFiles(backend, b.courseId, [
+    { name: 'n.txt', bytes: bytes('b1') },
+    { name: 'n.txt', bytes: bytes('shared-bytes') },
+  ]);
+  const pendingA = await listPendingCandidates(backend, a.courseId);
+  const pendingB = await listPendingCandidates(backend, b.courseId);
+  assert.equal(pendingA.length, 1);
+  assert.equal(pendingA[0].fileName, 'n.txt');
+  assert.equal(pendingA[0].courseId, a.courseId);
+  assert.equal(pendingB.length, 1);
+  // Same name+hash in two courses produces two separate version
+  // records and two independent candidate queues.
+  assert.equal(pendingB[0].fileName, 'n.txt');
+  assert.equal(pendingB[0].courseId, b.courseId);
+  await assert.rejects(
+    () => listPendingCandidates(backend, 'nope'),
+    /unknown course/i,
+  );
+});
+
+test('applyCandidate is scoped to its courseId and cannot cross courses', async () => {
+  const backend = await createBackend();
+  const a = await ensureCourse(backend, 'Guard A');
+  const b = await ensureCourse(backend, 'Guard B');
+  const shared = bytes('cross-course same bytes');
+  await importFiles(backend, a.courseId, [{ name: 'doc.txt', bytes: shared }]);
+  await importFiles(backend, b.courseId, [{ name: 'doc.txt', bytes: shared }]);
+  const vA = bytes('A candidate');
+  await importFiles(backend, a.courseId, [{ name: 'doc.txt', bytes: vA }]);
+  const pendingA = await listPendingCandidates(backend, a.courseId);
+  assert.equal(pendingA.length, 1);
+  // Attempting to apply A's candidate hash to course B (where that
+  // version does not exist) must fail and leave B untouched.
+  await assert.rejects(
+    () => applyCandidate(backend, b.courseId, 'doc.txt', pendingA[0].hash),
+    /unknown version|not registered/i,
+  );
+  assert.deepEqual(await getActiveBytes(backend, b.courseId, 'doc.txt'), shared);
+});
+
+async function readBlob(backend, courseId, hash) {
+  const txn = backend.transaction(['blobs'], {});
+  const blob = await txn.get('blobs', blobKeyFor(courseId, hash));
+  await txn.done;
+  return blob;
+}
