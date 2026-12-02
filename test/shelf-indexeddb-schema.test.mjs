@@ -13,7 +13,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { ensureCourse, importFiles } from '../src/shelf-import.mjs';
+import { extractDocument } from '../src/shelf-extract.mjs';
 import { createIndexedDBBackend, SCHEMA_VERSION, STORES } from '../src/shelf-indexeddb.mjs';
+import { appendAttempt, buildStudyPath, listAttempts } from '../src/shelf-study.mjs';
 
 const clone = (value) =>
   value === undefined ? undefined : globalThis.structuredClone(value);
@@ -221,8 +224,8 @@ test('versionchange closes the stale connection before notifying the app', async
   assert.equal(notify.mock.callCount(), 1);
 });
 
-test('browser backend schema includes the extraction stores', () => {
-  assert.equal(SCHEMA_VERSION, 2);
+test('browser backend schema includes the extraction and study stores', () => {
+  assert.equal(SCHEMA_VERSION, 3);
   assert.deepEqual(STORES, [
     'courses',
     'blobs',
@@ -230,16 +233,17 @@ test('browser backend schema includes the extraction stores', () => {
     'entries',
     'extractions',
     'pages',
+    'attempts',
   ]);
 });
 
-test('fresh database creates all six stores including extractions and pages', async (t) => {
+test('fresh database creates stores for extraction and study', async (t) => {
   installFakeIndexedDB(t, { initialStores: [], initialVersion: 0 });
   const backend = await createIndexedDBBackend();
   assert.equal(backend.mode, 'browser');
 
   // The failing operation before the fix: extraction transactions.
-  const txn = backend.transaction(['extractions', 'pages'], {});
+  const txn = backend.transaction(['extractions', 'pages', 'attempts'], {});
   await txn.put('extractions', 'course~file~hash', { status: 'complete' });
   await txn.put('pages', 'course~file~hash~1', { number: 1, text: 'page one' });
   await txn.done;
@@ -264,7 +268,7 @@ test('existing T1 (v1) database upgrades in place and preserves its records', as
   stores.get('courses').set('course-1', { id: 'course-1', name: 'Data 101' });
 
   const backend = await createIndexedDBBackend();
-  // Migration added the two new stores without touching old ones.
+  // Migration adds extraction and study stores while preserving old records.
   assert.deepEqual(Array.from(stores.keys()).sort(), STORES.slice().sort());
   const read = backend.transaction(['courses', 'extractions', 'pages'], {});
   const course = await read.get('courses', 'course-1');
@@ -280,6 +284,64 @@ test('existing T1 (v1) database upgrades in place and preserves its records', as
   const verify = reopened.transaction(['extractions'], {});
   assert.deepEqual(await verify.get('extractions', 'course-1~file~hash'), { status: 'in-progress' });
   await verify.done;
+  reopened.close();
+});
+
+test('existing v2 stores keep their records when the attempts store is added', async (t) => {
+  const initialStores = ['courses', 'blobs', 'versions', 'entries', 'extractions', 'pages'];
+  const { stores } = installFakeIndexedDB(t, { initialStores, initialVersion: 2 });
+  const legacy = new Map(initialStores.map((store) => [store, { value: store }]));
+  legacy.set('blobs', Uint8Array.of(1, 2, 3));
+  for (const [store, record] of legacy) stores.get(store).set('legacy-key', record);
+
+  const backend = await createIndexedDBBackend();
+  const read = backend.transaction(STORES);
+  for (const [store, record] of legacy) assert.deepEqual(await read.get(store, 'legacy-key'), record);
+  assert.deepEqual(await read.getAll('attempts'), []);
+  await read.done;
+  backend.close();
+});
+
+test('study writes commit once per ID, roll back on failure, and survive reopening storage', async (t) => {
+  installFakeIndexedDB(t);
+  const backend = await createIndexedDBBackend();
+  const { courseId } = await ensureCourse(backend, 'Synthetic measurement notes');
+  const { courseId: otherId } = await ensureCourse(backend, 'Separate course');
+  const fileName = 'balance.txt';
+  const bytes = new TextEncoder().encode('A beam balances when its net torque is zero.');
+  const { imported: [{ hash }] } = await importFiles(backend, courseId, [{ name: fileName, bytes }]);
+  await extractDocument(backend, courseId, fileName, hash);
+  const [{ steps: [{ prompt, ref }] }] = await buildStudyPath(backend, courseId);
+  await assert.rejects(appendAttempt(backend, otherId, { id: 'one', ref, prompt, answer: 'test' }), /belong to this course/);
+  await assert.rejects(appendAttempt(backend, courseId, { id: 'one', ref: { ...ref, number: 2 }, prompt, answer: 'test' }), /original passage is unavailable/);
+  const first = await appendAttempt(backend, courseId, {
+    id: 'one', ref: { ...ref, text: 'tampered text' }, prompt, answer: 'The turning effects cancel.',
+  });
+  assert.deepEqual(first.ref, ref);
+  await assert.rejects(appendAttempt(backend, courseId, { id: 'one', ref, prompt, answer: 'overwrite' }), /already saved/);
+
+  const failingBackend = {
+    transaction(names) {
+      const txn = backend.transaction(names);
+      if (!names.includes('attempts')) return txn;
+      return {
+        ...txn,
+        async put(...args) {
+          await txn.put(...args);
+          await txn.abort();
+        },
+      };
+    },
+  };
+  await assert.rejects(appendAttempt(failingBackend, courseId, { id: 'two', ref, prompt, answer: 'rollback' }), /transaction aborted/);
+  assert.deepEqual(await listAttempts(backend, courseId), [first]);
+  const second = await appendAttempt(backend, courseId, { id: 'two', ref, prompt, answer: 'The net torque is zero.' });
+  backend.close();
+
+  const reopened = await createIndexedDBBackend();
+  const attempts = await listAttempts(reopened, courseId);
+  assert.deepEqual(attempts.sort((a, b) => a.id.localeCompare(b.id)), [first, second]);
+  assert.deepEqual(await listAttempts(reopened, otherId), []);
   reopened.close();
 });
 

@@ -175,7 +175,12 @@ async function openApp(t, backend) {
       getAttribute(name) { return attributes.get(name); },
       addEventListener(name, handler) { this.handlers[name] = handler; },
       replaceChildren() { this.children = []; },
-      append(child) { child.parent = this; this.children.push(child); },
+      append(...children) {
+        for (const child of children) {
+          child.parent = this;
+          this.children.push(child);
+        }
+      },
       after(child) { this.children.push(child); },
       querySelector(selector) {
         if (!matches.has(selector)) matches.set(selector, element());
@@ -722,4 +727,96 @@ test('only the most recent file selection can be confirmed', async (t) => {
   await confirm.handlers.click();
   const entries = await listCourseEntries(backend, courseId);
   assert.deepEqual(entries.map((entry) => entry.fileName), ['latest.txt']);
+});
+
+test('a new local course can import, search, study and restore append-only answers', async (t) => {
+  const backend = await createBackend();
+  const event = { preventDefault() {} };
+  const fileName = 'field-notes.md';
+  const passage = '<img src=x onerror=alert(1)> Quartz responds to pressure.';
+  const original = bytesOf(`Introduction to the lab\n# <b>Quartz</b>\n${passage}\n\n## Calibration\nAn oscillator has a reference frequency.`);
+  const replacement = bytesOf('# Revised Quartz\nA replacement for the original passage.');
+  const other = await ensureCourse(backend, 'Z Other course');
+  const first = await openApp(t, backend);
+  first.get('course-name').value = 'A Synthetic lab';
+  await first.get('course-form').handlers.submit(event);
+  const courseId = first.get('course-select').value;
+  const upload = async (app, bytes) => {
+    const input = app.get('file-input');
+    input.files = [{ name: fileName, arrayBuffer: async () => bytes.buffer }];
+    await input.handlers.change();
+    await app.get('import-confirm').handlers.click();
+  };
+  await upload(first, original);
+  assert.match(first.get('study-status').textContent, /Extract a course material/);
+  await rowFor(first.get('entry-list'), fileName).querySelector('.extract-start').click();
+
+  first.get('search-mode').value = 'literal';
+  first.get('search-query').value = 'Quartz responds';
+  await first.get('search-form').handlers.submit(event);
+  const searchHit = first.get('search-results').children[0];
+  assert.match(searchHit.children[0].textContent, /Line 3/);
+  assert.equal(searchHit.children[1].textContent, passage);
+
+  const outline = first.get('study-outline').children[0];
+  const steps = outline.children[1].children;
+  assert.equal(outline.children[0].textContent, fileName);
+  assert.deepEqual(steps.map((step) => step.children[0].textContent), [
+    'field-notes.md · Line 1', '<b>Quartz</b> · Lines 2–3 · exercise on line 3',
+    'Calibration · Lines 5–6 · exercise on line 6',
+  ]);
+  const [location, open, download, form] = steps[1].children;
+  assert.equal(location.innerHTML, undefined);
+  await open.click();
+  const refDetail = location.children[0];
+  assert.equal(refDetail.dataset.number, '3');
+  assert.equal(refDetail.dataset.kind, 'text-line');
+  assert.ok(refDetail.textContent.endsWith(passage));
+  assert.equal(refDetail.innerHTML, undefined);
+  await download.click();
+  assert.deepEqual(new Uint8Array(await first.downloads[0].blob.arrayBuffer()), original);
+
+  const [label, save, feedback] = form.children;
+  const answer = label.children[1];
+  const responses = ['<script>first explanation</script>', 'Quartz changes when pressure is applied.'];
+  answer.value = '   ';
+  await form.handlers.submit(event);
+  assert.match(feedback.textContent, /Enter an answer/);
+  assert.equal(first.get('study-history').children.length, 0);
+  for (const response of responses) {
+    answer.value = response;
+    const saving = form.handlers.submit(event);
+    assert.equal(save.disabled, true);
+    await form.handlers.submit(event);
+    await saving;
+    assert.match(feedback.textContent, /Answer saved.*ungraded/);
+    assert.ok(feedback.textContent.endsWith(passage));
+    assert.equal(feedback.innerHTML, undefined);
+  }
+
+  const second = await openApp(t, backend);
+  const history = second.get('study-history');
+  assert.equal(second.get('course-select').value, courseId);
+  assert.deepEqual(history.children.map((row) => row.children[3].textContent).sort(), responses.slice().sort());
+  assert.ok(history.children.every((row) => row.children[3].innerHTML === undefined));
+  const select = second.get('course-select');
+  select.value = other.courseId;
+  await select.handlers.change();
+  assert.equal(history.children.length, 0);
+  assert.equal(second.get('study-outline').children.length, 0);
+  select.value = courseId;
+  await select.handlers.change();
+  assert.equal(history.children.length, 2);
+
+  await upload(second, replacement);
+  await second.get('candidate-list').children[0].querySelectorAll('button')[0].click();
+  assert.equal(second.get('study-outline').children.length, 0);
+  await rowFor(second.get('entry-list'), fileName).querySelector('.extract-start').click();
+  assert.match(second.get('study-outline').children[0].children[1].children[0].children[0].textContent, /Revised Quartz/);
+  const [oldLocation, , , , oldOpen, oldDownload] = history.children[0].children;
+  await oldOpen.click();
+  assert.equal(oldLocation.children[0].dataset.hash, refDetail.dataset.hash);
+  assert.ok(oldLocation.children[0].textContent.endsWith(passage));
+  await oldDownload.click();
+  assert.deepEqual(new Uint8Array(await second.downloads[0].blob.arrayBuffer()), original);
 });

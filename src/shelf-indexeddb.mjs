@@ -10,10 +10,8 @@
 //
 // Schema history:
 //   1: courses, blobs, versions, entries (T1 import)
-//   2: adds extractions and pages (T2 page/line anchors). Existing v1
-//      databases are upgraded in place; the upgrade loop is idempotent so
-//      re-running it (fresh create, v1->v2, or a partially upgraded db)
-//      always ends with all six stores present.
+//   2: adds extractions and pages (T2 page/line anchors)
+//   3: adds attempts (T4 local study). Existing stores are kept in place.
 export const STORES = [
   'courses',
   'blobs',
@@ -21,8 +19,9 @@ export const STORES = [
   'entries',
   'extractions',
   'pages',
+  'attempts',
 ];
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export async function createIndexedDBBackend({ dbName = 'lectureshelf', version = SCHEMA_VERSION, onVersionChange } = {}) {
   if (typeof indexedDB === 'undefined') {

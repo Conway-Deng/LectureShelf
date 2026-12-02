@@ -29,6 +29,7 @@ import {
   enhancedSearch,
   search as literalSearch,
 } from './shelf-search.mjs';
+import { appendAttempt, buildStudyPath, listAttempts, studyLocation } from './shelf-study.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -54,6 +55,11 @@ const els = {
   searchVersion: $('search-version'),
   searchResults: $('search-results'),
   searchStatus: $('search-status'),
+  study: $('study'),
+  studyStatus: $('study-status'),
+  studyOutline: $('study-outline'),
+  studyHistoryStatus: $('study-history-status'),
+  studyHistory: $('study-history'),
 };
 
 const state = {
@@ -75,6 +81,8 @@ const state = {
   extractionRows: new Map(),
   searchCourse: null,
   searchRequests: createSearchRequests(),
+  studyPlanRequest: 0,
+  studyHistoryRequest: 0,
 };
 
 function fmtBytes(n) {
@@ -142,6 +150,7 @@ async function refreshLibrary() {
   state.extractionRows.clear();
   els.entryList.replaceChildren();
   els.library.hidden = true;
+  resetStudy(courseId);
   if (!courseId) return;
   const entries = await listCourseEntries(state.backend, courseId);
   if (request !== state.libraryRequest || courseId !== state.courseId) return;
@@ -174,7 +183,10 @@ async function refreshLibrary() {
     li.querySelector('.extract-cancel').addEventListener('click', () => onCancelExtraction(entry, li));
     await refreshExtractionList(entry, li);
   }
-  if (request === state.libraryRequest) els.library.hidden = entries.length === 0;
+  if (request !== state.libraryRequest || courseId !== state.courseId) return;
+  els.library.hidden = entries.length === 0;
+  await refreshStudyPlan(courseId);
+  if (request === state.libraryRequest && courseId === state.courseId) await refreshStudyHistory(courseId);
 }
 
 function invalidateSearch(message = '') {
@@ -206,6 +218,20 @@ function renderSearchScope(courseId, entries) {
   els.searchSection.hidden = false;
 }
 
+function appendReferenceActions(item, ref, anchor, isCurrent) {
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'secondary';
+  open.textContent = 'Open reference';
+  open.addEventListener('click', () => onOpenReference(ref, anchor, isCurrent));
+  const original = document.createElement('button');
+  original.type = 'button';
+  original.className = 'secondary';
+  original.textContent = 'Download original';
+  original.addEventListener('click', () => downloadOriginal(ref, ref.hash, isCurrent));
+  item.append(open, original);
+}
+
 function renderSearchResults(rows, isCurrent) {
   for (const { ref, snippet } of rows) {
     const item = document.createElement('li');
@@ -213,17 +239,8 @@ function renderSearchResults(rows, isCurrent) {
     title.textContent = `${ref.fileName} · ${ref.kind === 'pdf-page' ? 'Page' : 'Line'} ${ref.number} · ${ref.hash.slice(0, 12)}`;
     const preview = document.createElement('p');
     preview.textContent = snippet;
-    const open = document.createElement('button');
-    open.type = 'button';
-    open.className = 'secondary';
-    open.textContent = 'Open reference';
-    open.addEventListener('click', () => onOpenReference(ref, preview, isCurrent));
-    const original = document.createElement('button');
-    original.type = 'button';
-    original.className = 'secondary';
-    original.textContent = 'Download original';
-    original.addEventListener('click', () => downloadOriginal(ref, ref.hash, isCurrent));
-    item.append(title, preview, open, original);
+    item.append(title, preview);
+    appendReferenceActions(item, ref, preview, isCurrent);
     els.searchResults.append(item);
   }
   els.searchResults.hidden = rows.length === 0;
@@ -253,6 +270,121 @@ async function onSearchSubmit(event) {
     }
   } catch (error) {
     if (isCurrent()) els.searchStatus.textContent = `Search failed: ${error.message}`;
+  }
+}
+
+function resetStudy(courseId) {
+  state.studyPlanRequest++;
+  state.studyHistoryRequest++;
+  els.study.hidden = !courseId;
+  els.studyOutline.replaceChildren();
+  els.studyHistory.replaceChildren();
+  els.studyStatus.textContent = courseId ? 'Loading study plan…' : '';
+  els.studyHistoryStatus.textContent = '';
+}
+
+function studyText(tag, content) {
+  const element = document.createElement(tag);
+  element.textContent = content;
+  return element;
+}
+
+function studyFeedback(ref) {
+  return `Compare your explanation with the cited passage and check that your detail appears there. Self-check · ungraded\n\n${ref.text}`;
+}
+
+function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
+  const item = document.createElement('li');
+  const source = from === to ? studyLocation(ref) : `Lines ${from}–${to} · exercise on line ${ref.number}`;
+  const location = studyText('p', `${title} · ${source}`);
+  item.append(location);
+  appendReferenceActions(item, ref, location, isCurrent);
+
+  const form = document.createElement('form');
+  const label = document.createElement('label');
+  const answer = document.createElement('textarea');
+  answer.required = true;
+  answer.rows = 3;
+  label.append(studyText('span', prompt), answer);
+  const save = studyText('button', 'Save answer');
+  save.type = 'submit';
+  save.className = 'primary';
+  const feedback = document.createElement('p');
+  feedback.className = 'study-answer-feedback';
+  feedback.setAttribute('role', 'status');
+  form.append(label, save, feedback);
+  item.append(form);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!isCurrent() || save.disabled) return;
+    save.disabled = answer.disabled = true;
+    feedback.textContent = 'Saving answer…';
+    let saved;
+    try {
+      saved = await appendAttempt(state.backend, ref.courseId, {
+        id: globalThis.crypto.randomUUID(), ref, prompt, answer: answer.value,
+      });
+      if (isCurrent()) {
+        answer.value = '';
+        feedback.textContent = `Answer saved. ${studyFeedback(saved.ref)}`;
+      }
+    } catch (error) {
+      if (isCurrent()) feedback.textContent = `Could not save answer. ${error.message}`;
+    } finally {
+      save.disabled = answer.disabled = false;
+    }
+    if (saved && ref.courseId === state.courseId && !els.app.hidden) await refreshStudyHistory(ref.courseId);
+  });
+  return item;
+}
+
+async function refreshStudyPlan(courseId) {
+  const request = ++state.studyPlanRequest;
+  const isCurrent = () => request === state.studyPlanRequest && courseId === state.courseId;
+  try {
+    const outline = await buildStudyPath(state.backend, courseId);
+    if (!isCurrent()) return;
+    els.studyOutline.replaceChildren();
+    for (const { fileName, steps } of outline) {
+      const file = document.createElement('li');
+      const plan = document.createElement('ol');
+      plan.className = 'study-steps';
+      for (const step of steps) plan.append(renderStudyStep(step, isCurrent));
+      file.append(studyText('h3', fileName), plan);
+      els.studyOutline.append(file);
+    }
+    els.studyStatus.textContent = outline.length
+      ? 'Work through the sections in order and compare each explanation with its source.'
+      : 'Extract a course material to create a study plan.';
+  } catch (error) {
+    if (isCurrent()) {
+      els.studyOutline.replaceChildren();
+      els.studyStatus.textContent = `Could not load study plan. ${error.message}`;
+    }
+  }
+}
+
+async function refreshStudyHistory(courseId) {
+  const request = ++state.studyHistoryRequest;
+  const isCurrent = () => request === state.studyHistoryRequest && courseId === state.courseId;
+  try {
+    const history = await listAttempts(state.backend, courseId);
+    if (!isCurrent()) return;
+    els.studyHistory.replaceChildren();
+    for (const { ref, prompt, answer, createdAt } of history) {
+      const item = document.createElement('li');
+      const location = studyText('p', `${ref.fileName} · ${studyLocation(ref)} · ${ref.hash.slice(0, 12)}`);
+      const time = studyText('time', new Date(createdAt).toLocaleString());
+      time.dateTime = createdAt;
+      const response = studyText('p', answer);
+      response.className = 'study-answer';
+      item.append(location, time, studyText('p', prompt), response);
+      appendReferenceActions(item, ref, location, isCurrent);
+      els.studyHistory.append(item);
+    }
+    els.studyHistoryStatus.textContent = history.length ? '' : 'Saved answers will appear here.';
+  } catch (error) {
+    if (isCurrent()) els.studyHistoryStatus.textContent = `Could not load answer history. ${error.message}`;
   }
 }
 
@@ -462,6 +594,7 @@ async function onStartExtraction(entry, li) {
       if (settledStatus !== null && current.entry.activeHash === hash && isCurrentExtractionRow(current.entry, current.li)
           && !runningHashFor(current.entry)) setEntryStatus(current.li, settledStatus);
     }
+    if (courseId === state.courseId) await refreshStudyPlan(courseId);
   }
 }
 
@@ -746,6 +879,7 @@ async function init() {
       onVersionChange() {
         state.extractAbort?.abort();
         invalidateSearch();
+        resetStudy(null);
         els.app.hidden = true;
         showError('Local storage changed in another tab. Reload this page to continue. Your saved courses are kept.');
       },

@@ -69,7 +69,7 @@ label span {
   margin-bottom: 0.25rem;
   color: var(--muted);
 }
-input[type="text"], select {
+input[type="text"], select, textarea {
   font: inherit;
   padding: 0.4rem 0.5rem;
   border: 1px solid var(--card-border);
@@ -100,6 +100,15 @@ input[type="text"], select {
 }
 .search-results p { margin: 0.4rem 0; }
 .search-results button { margin: 0 0.4rem 0.4rem 0; }
+.study-outline, .study-steps, .study-history {
+  padding-inline-start: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.study-outline h3, .study-steps p, .study-history p { margin: 0.4rem 0; }
+.study-steps li, .study-history li { margin-bottom: 1rem; }
+.study-steps button, .study-history button { margin: 0 0.4rem 0.4rem 0; }
+.study-steps textarea { display: block; margin-bottom: 0.5rem; }
+.study-history .study-answer, .study-answer-feedback { white-space: pre-wrap; }
 button {
   font: inherit;
   padding: 0.45rem 0.9rem;

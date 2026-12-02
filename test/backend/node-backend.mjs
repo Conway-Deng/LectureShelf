@@ -13,7 +13,7 @@
 // a chosen put() has staged, forcing the mid-transaction abort that the
 // rollback regression requires.
 
-const STORES = ['courses', 'blobs', 'versions', 'entries', 'extractions', 'pages'];
+const STORES = ['courses', 'blobs', 'versions', 'entries', 'extractions', 'pages', 'attempts'];
 
 export async function createBackend({ mode = 'node', injectFailure, failAfterPuts } = {}) {
   if (mode !== 'node') {

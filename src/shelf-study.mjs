@@ -1,0 +1,93 @@
+import { nowStamp } from './shelf-core.mjs';
+import { resolveSourceRef } from './shelf-extract.mjs';
+import { validateBackend } from './shelf-import.mjs';
+import { loadCommittedPages, selectTargets } from './shelf-search.mjs';
+
+function headingFor({ ref, text }) {
+  const [firstLine, nextLine] = text.trim().split('\n', 2);
+  const markdown = firstLine.match(/^#{1,6}\s+(.+?)(?:\s+#+)?$/u);
+  if (markdown) return markdown[1];
+  // PDF extraction supplies plain lines. A short lead line separated from
+  // the body is the only layout cue available here.
+  if (ref.kind === 'pdf-page' && nextLine !== undefined && firstLine.length <= 80
+      && firstLine && !/[.!?。！？]$/u.test(firstLine)) return firstLine;
+  return null;
+}
+
+export function studyLocation(ref) {
+  return `${ref.kind === 'pdf-page' ? 'Page' : 'Line'} ${ref.number}`;
+}
+
+export async function buildStudyPath(backend, courseId) {
+  const { targets } = await selectTargets(backend, courseId);
+  const docs = await loadCommittedPages(backend, courseId, targets);
+  const files = new Map();
+  let section;
+  for (const doc of docs) {
+    if (!doc.text.trim()) continue;
+    const { ref } = doc;
+    if (!files.has(ref.fileName)) {
+      files.set(ref.fileName, { fileName: ref.fileName, steps: [] });
+      section = null;
+    }
+    const { steps } = files.get(ref.fileName);
+    const heading = headingFor(doc);
+    if (ref.kind === 'pdf-page' || heading || !section) {
+      section = { title: heading, ref, from: ref.number, to: ref.number };
+      steps.push(section);
+    } else {
+      // Anchor a titled text section to its first body line if it has one.
+      if (section.ref.number === section.from && section.title) section.ref = ref;
+      section.to = ref.number;
+    }
+  }
+  return [...files.values()].map(({ fileName, steps }) => ({
+    fileName,
+    steps: steps.map((step) => ({
+      ...step,
+      title: step.title ?? fileName,
+      prompt: `Read ${studyLocation(step.ref).toLowerCase()}. Explain its main idea in your own words and identify one detail from the source that supports your explanation.`,
+    })),
+  }));
+}
+
+export async function appendAttempt(backend, courseId, { id, ref, prompt, answer }) {
+  validateBackend(backend);
+  if (typeof courseId !== 'string' || !courseId.trim() || ref?.courseId !== courseId) {
+    throw new Error('The study reference must belong to this course.');
+  }
+  if (typeof id !== 'string' || !id.trim() || typeof prompt !== 'string' || !prompt.trim()) {
+    throw new TypeError('An attempt ID and exercise prompt are required.');
+  }
+  if (typeof answer !== 'string' || !answer.trim()) throw new TypeError('Enter an answer before saving.');
+  const source = await resolveSourceRef(backend, ref);
+  if (!source || !source.text.trim()) throw new Error('The original passage is unavailable.');
+
+  const key = JSON.stringify([courseId, id]);
+  const record = { id, courseId, ref: source.ref, prompt, answer: answer.trim(), createdAt: nowStamp() };
+  const txn = backend.transaction(['courses', 'attempts']);
+  try {
+    const course = await txn.get('courses', courseId);
+    const existing = await txn.get('attempts', key);
+    if (!course || existing !== undefined) {
+      await txn.done;
+      throw new Error(course ? 'This attempt was already saved.' : 'This course is unavailable.');
+    }
+    await txn.put('attempts', key, record);
+    await txn.done;
+    return record;
+  } catch (error) {
+    await txn.abort?.();
+    await txn.done.catch(() => {});
+    throw error;
+  }
+}
+
+export async function listAttempts(backend, courseId) {
+  validateBackend(backend);
+  const txn = backend.transaction(['attempts']);
+  const records = await txn.getAll('attempts');
+  await txn.done;
+  return records.filter((record) => record?.courseId === courseId && record.ref?.courseId === courseId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+}
