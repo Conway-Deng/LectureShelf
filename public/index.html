@@ -77,6 +77,36 @@
         <ul id="entry-list" class="entry-list"></ul>
       </section>
 
+      <section id="tutor-panel" class="card" aria-labelledby="tutor-heading" hidden>
+        <h2 id="tutor-heading">Course Tutor</h2>
+        <p id="tutor-static-fallback" hidden><a href="#study">Open the local study plan</a></p>
+        <form id="tutor-preview-form" class="search-form" hidden>
+          <p class="hint">Synthetic mock for local testing. Responses are examples.</p>
+          <label>
+            <span>Question about this course</span>
+            <input id="tutor-question" type="text" maxlength="400" autocomplete="off">
+          </label>
+          <div class="search-controls">
+            <button type="submit" value="tutor_answer">Preview Tutor answer</button>
+            <button type="submit" value="course_outline" class="secondary">Preview course outline</button>
+          </div>
+        </form>
+        <p id="tutor-status" class="status" role="status"></p>
+        <form id="tutor-send-form" class="search-form" hidden>
+          <div id="tutor-excerpts" aria-label="Local request preview"></div>
+          <label>
+            <span>Local mock invite</span>
+            <input id="tutor-invite" type="password" maxlength="128" autocomplete="off" required>
+          </label>
+          <label>
+            <span><input id="tutor-consent" type="checkbox" required> I agree to send this preview to the local mock.</span>
+          </label>
+          <button type="submit">Run synthetic mock</button>
+        </form>
+        <div id="tutor-outline" aria-label="Mock course outline"></div>
+        <div id="tutor-answer" aria-label="Mock Tutor answer"></div>
+      </section>
+
       <section id="study" class="card" aria-labelledby="study-heading" hidden>
         <h2 id="study-heading">Local study plan</h2>
         <p id="study-status" class="status" role="status"></p>

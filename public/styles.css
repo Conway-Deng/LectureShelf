@@ -79,7 +79,7 @@ input[type="text"], select, textarea {
   width: 100%;
   max-width: 24rem;
 }
-.course-form, .search-form {
+.course-form, .search-form:not([hidden]) {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;

@@ -7,6 +7,7 @@ import test from 'node:test';
 import { createBackend } from './backend/node-backend.mjs';
 import { applyCandidate, ensureCourse, importFiles, listCourseEntries } from '../src/shelf-import.mjs';
 import * as extractApi from '../src/shelf-extract.mjs';
+import { tutorResult } from '../src/shelf-tutor-contract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
 
 const enc = new TextEncoder();
@@ -137,7 +138,7 @@ function refDetailsOf(row) {
     .filter((child) => child.className === 'ref-detail');
 }
 
-async function openApp(t, backend) {
+async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) {
   const appUrl = new URL('../src/main.js', import.meta.url);
   appUrl.searchParams.set('test', t.name);
   // A fresh module URL per openApp() call: the app module holds
@@ -245,7 +246,7 @@ async function openApp(t, backend) {
   globalThis.selectionTestListExtractedPages = extractApi.listExtractedPages;
   globalThis.selectionTestResolveSourceRef = extractApi.resolveSourceRef;
   globalThis.selectionTestExtractDocument = extractApi.extractDocument;
-  t.mock.method(globalThis, 'fetch', async () => ({ ok: false }));
+  t.mock.method(globalThis, 'fetch', fetchResponse);
   t.after(() => {
     hook.deregister();
     delete globalThis.document;
@@ -981,6 +982,64 @@ test('a new local course can import, search, study and restore append-only answe
   assert.ok(oldLocation.children[0].textContent.endsWith(passage));
   await oldDownload.click();
   assert.deepEqual(new Uint8Array(await second.downloads[0].blob.arrayBuffer()), original);
+});
+
+test('Tutor previews and consents per request, opens the original and keeps operation results separate', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Active course');
+  const { courseId: otherCourse } = await ensureCourse(backend, 'Other course');
+  const passage = 'Retrieval practice strengthens recall.';
+  const { imported } = await importFiles(backend, courseId, [{ name: 'notes.txt', bytes: bytesOf(passage) }]);
+  await extractApi.extractDocument(backend, courseId, 'notes.txt', imported[0].hash);
+  const requests = [];
+  const invite = crypto.randomUUID();
+  globalThis.location = new URL('http://127.0.0.1:8787/');
+  t.after(() => { delete globalThis.location; });
+  const { get } = await openApp(t, backend, async (url, init) => {
+    if (url !== '/api/tutor') return { ok: false };
+    assert.ok(new Headers(init.headers).get('X-Tutor-Invite') === invite);
+    const input = JSON.parse(init.body);
+    requests.push(input);
+    if (input.operation === 'course_outline') {
+      return Response.json(tutorResult(input, 'unavailable', null, 'provider_unavailable'), { status: 503 });
+    }
+    return Response.json(tutorResult(input, 'complete', {
+      text: 'Sample answer.',
+      citations: [{ sourceId: 's1', quote: passage }],
+    }));
+  });
+  const preview = get('tutor-preview-form');
+  const send = get('tutor-send-form');
+  const event = { preventDefault() {} };
+  get('tutor-question').value = 'What is retrieval practice?';
+  await preview.handlers.submit({ ...event, submitter: { value: 'tutor_answer' } });
+  assert.match(get('tutor-excerpts').children[1].textContent, /notes\.txt.*Line 1.*Retrieval practice/);
+  assert.equal(requests.length, 0);
+  get('tutor-invite').value = invite;
+  await send.handlers.submit(event);
+  assert.equal(requests.length, 0);
+  get('tutor-consent').checked = true;
+  await send.handlers.submit(event);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].consent, { accepted: true, courseId, sourceIds: ['s1'] });
+  const answer = get('tutor-answer');
+  assert.equal(answer.children[0].textContent, 'Tutor answer');
+  assert.match(answer.children[2].textContent, /Synthetic mock/);
+  const citation = answer.children.find((child) => child.textContent?.includes('Line 1'));
+  await citation.children[0].click();
+  assert.equal(citation.children.at(-1).dataset.hash, imported[0].hash);
+
+  await preview.handlers.submit({ ...event, submitter: { value: 'course_outline' } });
+  get('tutor-invite').value = invite;
+  get('tutor-consent').checked = true;
+  await send.handlers.submit(event);
+  assert.deepEqual(requests.map(({ operation }) => operation), ['tutor_answer', 'course_outline']);
+  assert.equal(get('tutor-outline').children.at(-1).href, '#study');
+  assert.match(answer.children[2].textContent, /Evidence available/);
+  get('course-select').value = otherCourse;
+  await get('course-select').handlers.change();
+  assert.equal(answer.children.length, 0);
+  assert.equal(get('tutor-outline').children.length, 0);
 });
 
 test('saving A directly after extracting B preserves the answer and its original reference', async (t) => {

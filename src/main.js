@@ -30,6 +30,7 @@ import {
   search as literalSearch,
 } from './shelf-search.mjs';
 import { appendAttempt, buildStudyPath, listAttempts, studyLocation } from './shelf-study.mjs';
+import { setupTutor } from './shelf-tutor-ui.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -158,6 +159,7 @@ async function refreshLibrary() {
   els.entryList.replaceChildren();
   els.library.hidden = true;
   resetStudy(courseId);
+  resetTutor(courseId);
   if (!courseId) return;
   const entries = await listCourseEntries(state.backend, courseId);
   if (request !== state.libraryRequest || courseId !== state.courseId) return;
@@ -618,6 +620,7 @@ async function onStartExtraction(entry, li) {
   state.extractAbort = new AbortController();
   state.extractKey = { courseId, fileName, hash };
   invalidateSearch();
+  resetTutor(courseId);
   renderExtractionControls(entry, li);
   setEntryStatus(li, `Extracting "${fileName}" @ ${hash.slice(0, 12)}\u2026 committed pages appear below.`);
   // The settled outcome (cancelled / failed / completed) must survive
@@ -940,6 +943,7 @@ async function init() {
         state.extractAbort?.abort();
         invalidateSearch();
         resetStudy(null);
+        resetTutor(null);
         els.app.hidden = true;
         showError('Local storage changed in another tab. Reload this page to continue. Your saved courses are kept.');
       },
@@ -962,5 +966,12 @@ els.searchMode.addEventListener('change', () => invalidateSearch());
 els.fileInput.addEventListener('change', onFileChange);
 els.importConfirm.addEventListener('click', onConfirmImport);
 els.importCancel.addEventListener('click', onCancelImport);
+
+const resetTutor = setupTutor({
+  getScope: () => ({
+    backend: state.backend, courseId: state.courseId, extracting: state.extractKey?.courseId === state.courseId,
+  }),
+  appendReferenceActions,
+});
 
 init();

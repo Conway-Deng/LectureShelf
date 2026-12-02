@@ -1,9 +1,19 @@
 {
   "$schema": "https://developers.cloudflare.com/schemas/wrangler.jsonc",
   "name": "lectureshelf",
+  "main": "worker/index.mjs",
   "compatibility_date": "2026-12-01",
+  "vars": {
+    "TUTOR_MODE": "disabled"
+  },
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/tutor"],
     "not_found_handling": "404-page"
-  }
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "TUTOR_LEDGER", "class_name": "TutorLedger" }]
+  },
+  "migrations": [{ "tag": "tutor-ledger-v1", "new_sqlite_classes": ["TutorLedger"] }]
 }
