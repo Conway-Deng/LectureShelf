@@ -10,6 +10,15 @@ import * as extractApi from '../src/shelf-extract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
 
 const enc = new TextEncoder();
+
+// The study adapter delegates to these live globals so tests can
+// substitute real module functions (buildStudyPath failure path) and
+// always restore them.
+const studyModule = await import('../src/shelf-study.mjs');
+globalThis.selectionTestStudyLocation = studyModule.studyLocation;
+globalThis.selectionTestAppendAttempt = studyModule.appendAttempt;
+globalThis.selectionTestListAttempts = studyModule.listAttempts;
+globalThis.selectionTestBuildStudyPath = studyModule.buildStudyPath;
 const bytesOf = (s) => enc.encode(s);
 const SAMPLE_PDF = () => new Uint8Array(buildSamplePdf());
 const SAMPLE_TXT = () => bytesOf('alpha line one\nbeta line two\ngamma line three');
@@ -147,6 +156,12 @@ async function openApp(t, backend) {
       + 'export function resolveSourceRef(b, r) { return globalThis.selectionTestResolveSourceRef(b, r); }'
       + 'export function extractDocument(b, c, f, h, o) { return globalThis.selectionTestExtractDocument(b, c, f, h, o); }',
   );
+  const studyAdapter = 'data:text/javascript,' + encodeURIComponent(
+    'export const studyLocation = (r) => globalThis.selectionTestStudyLocation(r);'
+      + 'export function appendAttempt(b, c, a) { return globalThis.selectionTestAppendAttempt(b, c, a); }'
+      + 'export function listAttempts(b, c) { return globalThis.selectionTestListAttempts(b, c); }'
+      + 'export function buildStudyPath(b, c) { return globalThis.selectionTestBuildStudyPath(b, c); }',
+  );
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (context.parentURL === appUrl.href) {
@@ -155,6 +170,9 @@ async function openApp(t, backend) {
         }
         if (specifier === './shelf-extract.mjs') {
           return { url: extractAdapter, shortCircuit: true };
+        }
+        if (specifier === './shelf-study.mjs') {
+          return { url: studyAdapter, shortCircuit: true };
         }
       }
       return nextResolve(specifier, context);
@@ -727,6 +745,150 @@ test('only the most recent file selection can be confirmed', async (t) => {
   await confirm.handlers.click();
   const entries = await listCourseEntries(backend, courseId);
   assert.deepEqual(entries.map((entry) => entry.fileName), ['latest.txt']);
+});
+
+// A2 regression: refreshStudyPlan reads every open draft before
+// replacing the outline and restores each answer to the same exercise,
+// matched by course, file name, version hash, reference kind and page or
+// line number. Extraction finishing triggers that refresh while the user
+// is typing, so the draft must survive the redraw.
+test('a study draft survives a study plan redraw and lands back on the same exercise', { timeout: 5000 }, async (t) => {
+  const backend = await createBackend();
+  const event = { preventDefault() {} };
+  const fileName = 'draft-notes.md';
+  const bytes = bytesOf(`# Draft heading
+
+Body line for the draft exercise.
+
+## Second source heading
+Another independent exercise.`);
+  const app = await openApp(t, backend);
+  app.get('course-name').value = 'A2 Draft course';
+  await app.get('course-form').handlers.submit(event);
+  const courseId = app.get('course-select').value;
+  const input = app.get('file-input');
+  input.files = [{ name: fileName, arrayBuffer: async () => bytes.buffer }];
+  await input.handlers.change();
+  await app.get('import-confirm').handlers.click();
+  const row = rowFor(app.get('entry-list'), fileName);
+  assert.ok(row, 'the imported file renders a course material row');
+
+  // No steps exist before extraction, so there is no textarea yet.
+  assert.equal(app.get('study-outline').children.length, 0);
+
+  // Extraction finishing redraws the outline while a draft is being typed:
+  // start extraction, then type into the (not yet rendered) plan is not
+  // possible, so instead simulate the exact refresh path the user hits in
+  // practice: a draft exists after the first render and refreshStudyPlan
+  // runs again (e.g. a resumed extraction committing or a second pass).
+  await row.querySelector('.extract-start').click();
+
+  const outline = app.get('study-outline');
+  const steps = outline.children[0].children[1].children;
+  assert.ok(steps.length >= 2, 'at least two exercises validate draft isolation');
+  const step = steps[steps.length - 1];
+  const form = step.children[step.children.length - 1];
+  const [label, , ] = form.children;
+  const answer = label.children[1];
+  const draft = 'a partial answer typed while the plan refreshes';
+  answer.value = draft;
+
+  // The redraw path under test: refreshStudyPlan replaces the outline.
+  // It is the function onStartExtraction calls after every run settles,
+  // so drive it through the real UI path: re-run extraction (resume).
+  await rowFor(app.get('entry-list'), fileName).querySelector('.extract-start').click();
+
+  const redoneSteps = app.get('study-outline').children[0].children[1].children;
+  const redoneStep = redoneSteps[redoneSteps.length - 1];
+  const redoneForm = redoneStep.children[redoneStep.children.length - 1];
+  const [redoneLabel, , ] = redoneForm.children;
+  const redoneAnswer = redoneLabel.children[1];
+  assert.equal(redoneAnswer.value, draft);
+
+  // The draft must stay matched to its own exercise, not bleed into a
+  // different step or a different version of the same file.
+  const otherSteps = redoneSteps.filter((_, index) => index !== redoneSteps.length - 1);
+  for (const other of otherSteps) {
+    const otherForm = other.children[other.children.length - 1];
+    const otherAnswer = otherForm.children[0].children[1];
+    assert.notEqual(otherAnswer.value, draft);
+  }
+  assert.equal(app.get('app-error').hidden, true);
+
+  // An emptied draft stays cleared after the next redraw.
+  redoneAnswer.value = '   ';
+  await rowFor(app.get('entry-list'), fileName).querySelector('.extract-start').click();
+  const clearedSteps = app.get('study-outline').children[0].children[1].children;
+  const clearedStep = clearedSteps[clearedSteps.length - 1];
+  const clearedForm = clearedStep.children[clearedStep.children.length - 1];
+  const clearedAnswer = clearedForm.children[0].children[1];
+  assert.equal(clearedAnswer.value, '');
+
+  // Same-course import triggers refreshLibrary -> resetStudy, which used to
+  // clear every draft before refreshStudyPlan could read them. Drive the real
+  // import UI path and assert the draft comes back on its own exercise.
+  const restoredAnswer = clearedAnswer;
+  restoredAnswer.value = 'draft kept across a same-course import';
+  const secondBytes = bytesOf(`# Second import
+
+Another body line.`);
+  const importInput = app.get('file-input');
+  importInput.files = [{ name: 'second-import.md', arrayBuffer: async () => secondBytes.buffer }];
+  await importInput.handlers.change();
+  await app.get('import-confirm').handlers.click();
+  assert.ok(rowFor(app.get('entry-list'), 'second-import.md'), 'the second file renders a row');
+  const afterImportSteps = app.get('study-outline').children[0].children[1].children;
+  const afterImportStep = afterImportSteps[afterImportSteps.length - 1];
+  const afterImportForm = afterImportStep.children[afterImportStep.children.length - 1];
+  const afterImportAnswer = afterImportForm.children[0].children[1];
+  assert.equal(afterImportAnswer.value, 'draft kept across a same-course import');
+
+  // A failed study-plan load must not discard unread drafts either: the
+  // backend rejects buildStudyPath once, the outline is replaced, and the
+  // next successful load restores the draft to the same exercise.
+  afterImportAnswer.value = 'draft kept across a failed study-plan load';
+  const originalBuild = globalThis.selectionTestBuildStudyPath;
+  globalThis.selectionTestBuildStudyPath = async () => { throw new Error('planned study-plan failure'); };
+  try {
+    await rowFor(app.get('entry-list'), fileName).querySelector('.extract-start').click();
+    assert.ok(String(app.get('study-status').textContent).includes('Could not load study plan'));
+  } finally {
+    globalThis.selectionTestBuildStudyPath = originalBuild;
+  }
+  await rowFor(app.get('entry-list'), fileName).querySelector('.extract-start').click();
+  const recoveredSteps = app.get('study-outline').children[0].children[1].children;
+  const recoveredStep = recoveredSteps[recoveredSteps.length - 1];
+  const recoveredForm = recoveredStep.children[recoveredStep.children.length - 1];
+  const recoveredAnswer = recoveredForm.children[0].children[1];
+  assert.equal(recoveredAnswer.value, 'draft kept across a failed study-plan load');
+
+  const entered = recoveredAnswer.value;
+  const originalAppend = globalThis.selectionTestAppendAttempt;
+  const waiting = Promise.withResolvers();
+  const currentForm = () => app.get('study-outline').children[0].children[1].children.at(-1).children.at(-1);
+  let calls = 0;
+  globalThis.selectionTestAppendAttempt = async (...args) => {
+    calls++;
+    if (calls === 1) { await waiting.promise; throw Error('planned save failure'); }
+    return originalAppend(...args);
+  };
+  try {
+    const saving = recoveredForm.handlers.submit(event);
+    try {
+      await rowFor(app.get('entry-list'), fileName).querySelector('.extract-start').click();
+      assert.notEqual(currentForm(), recoveredForm);
+      assert.equal(currentForm().children[1].disabled, true);
+      await currentForm().handlers.submit(event);
+      assert.equal(calls, 1);
+    } finally { waiting.resolve(); await saving; }
+    assert.equal(currentForm().children[1].disabled, false);
+    assert.equal(currentForm().children[0].children[1].value, entered);
+    assert.equal(app.get('study-history').children.length, 0);
+    await currentForm().handlers.submit(event);
+    assert.equal(calls, 2);
+    assert.equal(currentForm().children[0].children[1].value, '');
+    assert.equal(app.get('study-history').children.length, 1);
+  } finally { globalThis.selectionTestAppendAttempt = originalAppend; }
 });
 
 test('a new local course can import, search, study and restore append-only answers', async (t) => {

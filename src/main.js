@@ -83,6 +83,13 @@ const state = {
   searchRequests: createSearchRequests(),
   studyPlanRequest: 0,
   studyHistoryRequest: 0,
+  // In-progress study answers, keyed by the immutable source identity
+  // (course, file name, version hash, reference kind, page/line number).
+  // studyForms tracks the rendered controls so drafts can be read
+  // before any DOM replacement.
+  studyDrafts: new Map(),
+  studyForms: new Map(),
+  studySaving: new Set(),
 };
 
 function fmtBytes(n) {
@@ -276,11 +283,39 @@ async function onSearchSubmit(event) {
 function resetStudy(courseId) {
   state.studyPlanRequest++;
   state.studyHistoryRequest++;
+  // A same-course library refresh (import, version switch) must keep the
+  // open drafts: read them out of the live textareas before this redraw
+  // removes those elements. A course change intentionally discards them.
+  if (courseId && courseId === state.courseId) collectStudyDrafts();
+  else {
+    state.studyDrafts.clear();
+    state.studyForms.clear();
+  }
   els.study.hidden = !courseId;
   els.studyOutline.replaceChildren();
   els.studyHistory.replaceChildren();
   els.studyStatus.textContent = courseId ? 'Loading study plan…' : '';
   els.studyHistoryStatus.textContent = '';
+}
+
+// Draft identity: course, file name, version hash, reference kind and
+// page/line number. Titles and section bounds may change between redraws,
+// but this key pins the exercise to the exact immutable source it cites.
+function studyDraftKey(ref, courseId = state.courseId) {
+  return JSON.stringify([courseId, ref.fileName, ref.hash, ref.kind, ref.number]);
+}
+
+// Read every open draft from the live textareas before the outline is
+// replaced. An emptied answer drops its key so it stays cleared.
+function collectStudyDrafts() {
+  for (const [key, { answer }] of state.studyForms) {
+    if (typeof answer?.value === 'string' && answer.value.trim()) {
+      state.studyDrafts.set(key, answer.value);
+    } else {
+      state.studyDrafts.delete(key);
+    }
+  }
+  state.studyForms.clear();
 }
 
 function studyText(tag, content) {
@@ -303,8 +338,10 @@ function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
   const form = document.createElement('form');
   const label = document.createElement('label');
   const answer = document.createElement('textarea');
+  const draftKey = studyDraftKey(ref);
   answer.required = true;
   answer.rows = 3;
+  answer.value = state.studyDrafts.get(draftKey) ?? '';
   label.append(studyText('span', prompt), answer);
   const save = studyText('button', 'Save answer');
   save.type = 'submit';
@@ -312,26 +349,43 @@ function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
   const feedback = document.createElement('p');
   feedback.className = 'study-answer-feedback';
   feedback.setAttribute('role', 'status');
+  const controls = { answer, save, feedback };
+  state.studyForms.set(draftKey, controls);
+  if (state.studySaving.has(draftKey)) {
+    answer.disabled = save.disabled = true;
+    feedback.textContent = 'Saving answer…';
+  }
   form.append(label, save, feedback);
   item.append(form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!isCurrent() || save.disabled) return;
+    if (!isCurrent() || state.studyForms.get(draftKey) !== controls || state.studySaving.has(draftKey) || save.disabled) return;
+    const submitted = answer.value;
+    state.studySaving.add(draftKey);
     save.disabled = answer.disabled = true;
     feedback.textContent = 'Saving answer…';
     let saved;
     try {
       saved = await appendAttempt(state.backend, ref.courseId, {
-        id: globalThis.crypto.randomUUID(), ref, prompt, answer: answer.value,
+        id: globalThis.crypto.randomUUID(), ref, prompt, answer: submitted,
       });
-      if (isCurrent()) {
-        answer.value = '';
-        feedback.textContent = `Answer saved. ${studyFeedback(saved.ref)}`;
+      state.studyDrafts.delete(draftKey);
+      const current = state.studyForms.get(draftKey);
+      if (current) {
+        current.answer.value = '';
+        current.feedback.textContent = 'Answer saved. ' + studyFeedback(saved.ref);
       }
     } catch (error) {
-      if (isCurrent()) feedback.textContent = `Could not save answer. ${error.message}`;
+      const current = state.studyForms.get(draftKey);
+      if (ref.courseId === state.courseId) state.studyDrafts.set(draftKey, submitted);
+      if (current) {
+        current.answer.value = submitted;
+        current.feedback.textContent = 'Could not save answer. ' + error.message;
+      }
     } finally {
-      save.disabled = answer.disabled = false;
+      state.studySaving.delete(draftKey);
+      const current = state.studyForms.get(draftKey);
+      if (current) current.save.disabled = current.answer.disabled = false;
     }
     if (saved && ref.courseId === state.courseId && !els.app.hidden) await refreshStudyHistory(ref.courseId);
   });
@@ -344,6 +398,9 @@ async function refreshStudyPlan(courseId) {
   try {
     const outline = await buildStudyPath(state.backend, courseId);
     if (!isCurrent()) return;
+    // Read the current drafts before any input box is replaced; each
+    // rendered step below restores its own draft (renderStudyStep).
+    collectStudyDrafts();
     els.studyOutline.replaceChildren();
     for (const { fileName, steps } of outline) {
       const file = document.createElement('li');
@@ -358,6 +415,9 @@ async function refreshStudyPlan(courseId) {
       : 'Extract a course material to create a study plan.';
   } catch (error) {
     if (isCurrent()) {
+      // Read the drafts out of the replaced textareas before the outline
+      // is cleared, so a later successful reload can restore them.
+      collectStudyDrafts();
       els.studyOutline.replaceChildren();
       els.studyStatus.textContent = `Could not load study plan. ${error.message}`;
     }
