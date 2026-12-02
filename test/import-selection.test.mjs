@@ -1,19 +1,161 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { resolveObjectURL } from 'node:buffer';
 import { registerHooks } from 'node:module';
-import { setImmediate } from 'node:timers/promises';
+import path from 'node:path';
 import test from 'node:test';
-import { createBackend } from './shelf-backend-node.mjs';
+import { createBackend } from './backend/node-backend.mjs';
 import { applyCandidate, ensureCourse, importFiles, listCourseEntries } from '../src/shelf-import.mjs';
+import * as extractApi from '../src/shelf-extract.mjs';
+import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
+
+const enc = new TextEncoder();
+const bytesOf = (s) => enc.encode(s);
+const SAMPLE_PDF = () => new Uint8Array(buildSamplePdf());
+const SAMPLE_TXT = () => bytesOf('alpha line one\nbeta line two\ngamma line three');
+const SAMPLE_MD = () => bytesOf('# Heading\n\n- point one\n- point two');
+const EXPECTED_PDF_PAGES = [
+  'LECTURE SHELF SAMPLE\nPage one physical page\nStable anchor alpha',
+  'Second page header\nquadratic funding notes\nStable anchor beta',
+  'Third page summary\nStable anchor gamma',
+];
+
+// Real pdf.js 6.5.438 module + worker loaded directly from the pinned
+// in-repo vendor tree (public/vendor/pdfjs-dist@6.5.438) over file:
+// URLs: no network, no install, and no Git-ignored test/.tmp cache,
+// matching the production loader contract (private data copy, same
+// cMap/font asset base) and the exact assets the build ships.
+
+// Node 24.18 ships Uint8Array.prototype.toHex behind --js-base-64;
+// the pinned pdf.js worker hashes originals with it. This minimal,
+// test-only polyfill keeps this suite hermetic on the default runtime
+// and never reaches production code or the vendor assets.
+if (typeof Uint8Array.prototype.toHex !== 'function') {
+  Object.defineProperty(Uint8Array.prototype, 'toHex', {
+    value: function toHex() {
+      return Array.from(this, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    },
+    writable: true,
+    configurable: true,
+  });
+}
+
+const root = fs.realpathSync('.');
+const vendorDir = path.join(root, 'public', 'vendor', 'pdfjs-dist@6.5.438');
+const vendorUrl = (rel) => 'file:///' + path.join(vendorDir, rel).replaceAll('\\', '/');
+let pdfjsModule = null;
+async function getPdfjs() {
+  if (!pdfjsModule) {
+    pdfjsModule = await import(vendorUrl('build/pdf.mjs'));
+    pdfjsModule.GlobalWorkerOptions.workerSrc = vendorUrl('build/pdf.worker.mjs');
+  }
+  return pdfjsModule;
+}
+
+async function realPdfLoader(courseId, fileName, hash, getBytes) {
+  const pdfjs = await getPdfjs();
+  const data = await getBytes();
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(data),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    cMapUrl: vendorUrl('cmaps') + '/',
+    cMapPacked: true,
+    standardFontDataUrl: vendorUrl('standard_fonts') + '/',
+  });
+  const pdf = await task.promise;
+  return {
+    task,
+    numPages: async () => pdf.numPages,
+    getPage: async (n) => {
+      const page = await pdf.getPage(n);
+      return {
+        getText: async () => {
+          const content = await page.getTextContent();
+          return extractApi.itemsToText(content.items);
+        },
+      };
+    },
+    dispose: async () => {
+      try { await task.destroy(); } catch { /* already destroyed */ }
+    },
+  };
+}
+
+function realExtractDocument(backend, courseId, fileName, hash, options) {
+  const opts = { ...options };
+  if (extractApi.kindForFileName(fileName) === 'pdf-page') {
+    opts.pdfjsFactory = realPdfLoader;
+  }
+  return extractApi.extractDocument(backend, courseId, fileName, hash, opts);
+}
+
+// A PDF loader whose initialization never settles, mimicking a stalled
+// PDF worker for UI degradation checks.
+function stallingPdfLoader() {
+  return {
+    numPages: async () => 3,
+    getPage: async () => ({ getText: async () => 'never reached' }),
+    dispose: async () => {},
+  };
+}
+
+function rowsOf(entryList) {
+  return entryList.children.filter((child) => child.className === 'entry');
+}
+
+function rowFor(entryList, fileName) {
+  return rowsOf(entryList).find((row) => row.dataset.fileName === fileName);
+}
+
+function pageItemsOf(row) {
+  return row.querySelector('.page-list').children
+    .filter((child) => child.className === 'page-item');
+}
+
+function openButtonsOf(row) {
+  const items = pageItemsOf(row);
+  // Buttons carry a space-separated class list ("secondary page-open"),
+  // so match the token, not the whole className.
+  const hasPageOpen = (node) => typeof node.className === 'string'
+    && node.className.split(/\s+/).includes('page-open');
+  const buttons = items.map((item) => item.children.find(hasPageOpen));
+  return buttons;
+}
+
+function refDetailsOf(row) {
+  return row.querySelector('.page-list').children
+    .filter((child) => child.className === 'ref-detail');
+}
 
 async function openApp(t, backend) {
   const appUrl = new URL('../src/main.js', import.meta.url);
   appUrl.searchParams.set('test', t.name);
+  // A fresh module URL per openApp() call: the app module holds
+  // module-level UI state, so a second open within one test must never
+  // reuse the first instance's state.
+  openApp.instances = (openApp.instances ?? 0) + 1;
+  appUrl.searchParams.set('instance', String(openApp.instances));
   const fakeAdapter = 'data:text/javascript,export const createIndexedDBBackend = () => globalThis.selectionTestBackend';
+  // The extract adapter re-exports the real API from the app's live
+  // globals so individual tests can temporarily substitute
+  // selectionTestExtractDocument (fake PDF loaders) and always restore
+  // it in t.after().
+  const extractAdapter = 'data:text/javascript,' + encodeURIComponent(
+    'export function kindForFileName(f) { return globalThis.selectionTestKindForFileName(f); }'
+      + 'export function listExtractedPages(b, c, f, h) { return globalThis.selectionTestListExtractedPages(b, c, f, h); }'
+      + 'export function resolveSourceRef(b, r) { return globalThis.selectionTestResolveSourceRef(b, r); }'
+      + 'export function extractDocument(b, c, f, h, o) { return globalThis.selectionTestExtractDocument(b, c, f, h, o); }',
+  );
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === appUrl.href && specifier === './shelf-indexeddb.mjs') {
-        return { url: fakeAdapter, shortCircuit: true };
+      if (context.parentURL === appUrl.href) {
+        if (specifier === './shelf-indexeddb.mjs') {
+          return { url: fakeAdapter, shortCircuit: true };
+        }
+        if (specifier === './shelf-extract.mjs') {
+          return { url: extractAdapter, shortCircuit: true };
+        }
       }
       return nextResolve(specifier, context);
     },
@@ -23,22 +165,38 @@ async function openApp(t, backend) {
   function element(tag) {
     const matches = new Map();
     const attributes = new Map();
+    let candidateButtons;
     return {
       hidden: true,
       handlers: {},
       children: [],
+      dataset: {},
       setAttribute(name, value) { attributes.set(name, value); },
       getAttribute(name) { return attributes.get(name); },
       addEventListener(name, handler) { this.handlers[name] = handler; },
       replaceChildren() { this.children = []; },
-      append(child) { this.children.push(child); },
+      append(child) { child.parent = this; this.children.push(child); },
+      after(child) { this.children.push(child); },
       querySelector(selector) {
         if (!matches.has(selector)) matches.set(selector, element());
         return matches.get(selector);
       },
+      querySelectorAll(selector) {
+        if (selector !== 'button') throw Error('Unexpected test selector: ' + selector);
+        candidateButtons ??= [...String(this.innerHTML ?? '').matchAll(/<button\b([^>]*)>/g)].map(([, attrs]) => {
+          const button = element('button');
+          const hash = attrs.match(/\bdata-hash="([^"]+)"/);
+          if (hash) button.dataset.hash = hash[1];
+          return button;
+        });
+        return candidateButtons;
+      },
       click() {
         if (tag === 'a') {
-          downloads.push(resolveObjectURL(this.href));
+          // Record the download name alongside the blob so assertions
+          // can key by file name.
+          const blob = resolveObjectURL(this.href);
+          downloads.push({ name: this.download, blob });
           return;
         }
         const event = { currentTarget: this };
@@ -46,7 +204,12 @@ async function openApp(t, backend) {
         event.currentTarget = null;
         return pending;
       },
-      remove() {},
+      remove() {
+        const parent = this.parent ?? globalThis.document.body;
+        if (parent && Array.isArray(parent.children)) {
+          parent.children = parent.children.filter((child) => child !== this);
+        }
+      },
     };
   }
   function get(id) {
@@ -55,15 +218,40 @@ async function openApp(t, backend) {
   }
   globalThis.document = { getElementById: get, createElement: element, body: element() };
   globalThis.selectionTestBackend = backend;
+  globalThis.selectionTestKindForFileName = extractApi.kindForFileName;
+  globalThis.selectionTestListExtractedPages = extractApi.listExtractedPages;
+  globalThis.selectionTestResolveSourceRef = extractApi.resolveSourceRef;
+  globalThis.selectionTestExtractDocument = extractApi.extractDocument;
   t.mock.method(globalThis, 'fetch', async () => ({ ok: false }));
   t.after(() => {
     hook.deregister();
     delete globalThis.document;
     delete globalThis.selectionTestBackend;
+    delete globalThis.selectionTestKindForFileName;
+    delete globalThis.selectionTestListExtractedPages;
+    delete globalThis.selectionTestResolveSourceRef;
+    delete globalThis.selectionTestExtractDocument;
+  });
+  const app = get('app');
+  const ready = Promise.withResolvers();
+  let hidden = app.hidden;
+  Object.defineProperty(app, 'hidden', {
+    get: () => hidden,
+    set(value) {
+      hidden = value;
+      if (value === false) ready.resolve();
+    },
   });
   await import(appUrl);
-  await setImmediate();
-  assert.equal(get('app').hidden, false);
+  let timer;
+  try {
+    await Promise.race([ready.promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('App did not initialize: ' + (get('app-error').textContent ?? 'no UI error'))), 3000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(app.hidden, false);
   return { get, downloads };
 }
 
@@ -120,7 +308,7 @@ test('switching courses invalidates old rows, downloads and late list results', 
   heldList.release();
   await loadingB;
   await entries.children[0].querySelector('.download').click();
-  assert.deepEqual(new Uint8Array(await downloads[0].arrayBuffer()), Uint8Array.of(66));
+  assert.deepEqual(new Uint8Array(await downloads[0].blob.arrayBuffer()), Uint8Array.of(66));
 
   const staleList = holdNextResult(t, backend);
   const loadingA = switchTo(a);
@@ -150,7 +338,7 @@ test('version clicks expand and collapse, retrieve the old bytes and respect cou
   assert.equal(list.children.length, 2);
   const oldVersion = list.children[0].querySelector('button');
   await oldVersion.click();
-  assert.deepEqual(new Uint8Array(await downloads[0].arrayBuffer()), Uint8Array.of(64));
+  assert.deepEqual(new Uint8Array(await downloads[0].blob.arrayBuffer()), Uint8Array.of(64));
   const heldBytes = holdNextResult(t, backend);
   const pendingDownload = oldVersion.click();
   await heldBytes.ready;
@@ -172,6 +360,337 @@ test('version clicks expand and collapse, retrieve the old bytes and respect cou
   assert.equal(downloads.length, 1);
   assert.equal(get('app-error').hidden, true);
   assert.deepEqual(list.children, previousRows);
+});
+
+// ---- T2 sub-task 2/3: course UI wiring ----
+//
+// The four tests below drive the real course material rows in
+// src/main.js: extraction start/cancel/resume, committed reference
+// listing and opening, immutability across active-version switches,
+// and PDF-failure degradation with original downloads. PDF runs use
+// the real pinned pdfjs-dist 6.5.438 module + worker; the failure case
+// injects a loader the same way the production code allows.
+
+test('UI cancellation after switching courses refreshes the current row and resumes from its saved cursor', { timeout: 5000 }, async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'T2 UI extraction');
+  const { courseId: otherCourse } = await ensureCourse(backend, 'T2 UI switch target');
+  const { fileName, hash } = (await importFiles(backend, courseId, [
+    { name: 'sample.pdf', bytes: SAMPLE_PDF() },
+  ])).imported[0];
+  const { get } = await openApp(t, backend);
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  const select = get('course-select');
+  select.value = courseId;
+  await select.handlers.change();
+  const originalRow = rowFor(get('entry-list'), 'sample.pdf');
+  assert.ok(originalRow, 'the imported PDF renders a course material row');
+
+  // Cancel after page 1 commits: the UI must surface only the committed
+  // checkpoint and keep the run resumable from the persisted cursor. The
+  // click promise resolves: onStartExtraction catches and reports the
+  // cancellation itself, so the test must not expect a rejection.
+  let pageOneCommitted;
+  const pageOne = new Promise((resolve) => { pageOneCommitted = resolve; });
+  const patched = (backendArg, courseIdArg, fileNameArg, hashArg, options) => {
+    const opts = { ...options };
+    opts.pageSink = async ({ number }) => {
+      if (number !== 1) return;
+      await new Promise((resolve) => {
+        options.signal.addEventListener('abort', resolve, { once: true });
+        pageOneCommitted();
+      });
+    };
+    return realExtractDocument(backendArg, courseIdArg, fileNameArg, hashArg, opts);
+  };
+  globalThis.selectionTestExtractDocument = patched;
+  const firstRun = originalRow.querySelector('.extract-start').click();
+  await pageOne;
+  select.value = otherCourse;
+  await select.handlers.change();
+  select.value = courseId;
+  await select.handlers.change();
+  const row = rowFor(get('entry-list'), 'sample.pdf');
+  assert.notEqual(row, originalRow);
+  assert.match(row.querySelector('.extract-status').textContent, /1 page committed/);
+  assert.doesNotMatch(row.querySelector('.extract-status').textContent, /3 pages committed/);
+  row.querySelector('.extract-cancel').click();
+  await firstRun;
+  assert.equal(row.querySelector('.extract-cancel').hidden, true);
+  assert.equal(row.querySelector('.extract-start').disabled, false);
+
+  const items = pageItemsOf(row);
+  assert.equal(items.length, 1, 'only the committed checkpoint is listed');
+  assert.equal(items[0].dataset.kind, 'pdf-page');
+  assert.equal(items[0].dataset.number, '1');
+  assert.equal(items[0].dataset.hash, hash);
+  assert.equal(items[0].children.find((n) => n.className === 'page-text').textContent,
+    EXPECTED_PDF_PAGES[0]);
+  assert.ok(row.querySelector('.extract-status').textContent.includes('cancelled'),
+    'the cancel status explains the kept checkpoint and resume cursor');
+  assert.equal(row.querySelector('.page-list').hidden, false);
+
+  // Resume: no signal, no sink, only pages 2 and 3 remain.
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  await row.querySelector('.extract-start').click();
+  const resumed = pageItemsOf(row);
+  assert.equal(resumed.length, 3);
+  assert.deepEqual(resumed.map((n) => n.dataset.number), ['1', '2', '3']);
+  assert.deepEqual(
+    resumed.map((n) => n.children.find((c) => c.className === 'page-text').textContent),
+    EXPECTED_PDF_PAGES,
+  );
+  assert.ok(row.querySelector('.extract-status').textContent.includes('complete'));
+  await select.handlers.change();
+  assert.match(rowFor(get('entry-list'), 'sample.pdf').querySelector('.extract-status').textContent, /3 pages committed/);
+});
+
+test('activating a replacement PDF can cancel the stalled old version and then extract TXT', { timeout: 5000 }, async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'T2 cancel superseded PDF');
+  const fileName = 'sample.pdf';
+  const original = SAMPLE_PDF();
+  const replacement = new Uint8Array([...original, 10]);
+  const { imported, candidates } = await importFiles(backend, courseId, [
+    { name: fileName, bytes: original }, { name: fileName, bytes: replacement },
+    { name: 'notes.txt', bytes: SAMPLE_TXT() },
+  ]);
+  const oldHash = imported.find((entry) => entry.fileName === fileName).hash;
+  const { get, downloads } = await openApp(t, backend);
+  const pageTwoStarted = Promise.withResolvers();
+  const unblockPage = Promise.withResolvers();
+  let releases = 0;
+  const stalledLoader = async (...args) => {
+    const pdf = await realPdfLoader(...args);
+    return {
+      ...pdf,
+      async getPage(number) {
+        if (number === 2) {
+          pageTwoStarted.resolve();
+          await unblockPage.promise;
+        }
+        return pdf.getPage(number);
+      },
+      async dispose() {
+        releases++;
+        await pdf.dispose();
+      },
+    };
+  };
+  let signal;
+  globalThis.selectionTestExtractDocument = (db, course, name, hash, options) => {
+    if (name === fileName) signal = options.signal;
+    return extractApi.extractDocument(db, course, name, hash, { ...options, pdfjsFactory: stalledLoader });
+  };
+  const list = get('entry-list');
+  const oldRow = rowFor(list, fileName);
+  const run = oldRow.querySelector('.extract-start').click();
+  try {
+    await pageTwoStarted.promise;
+    const approve = get('candidate-list').children[0].querySelectorAll('button')[0];
+    assert.equal(approve.dataset.hash, candidates[0].hash);
+    await approve.click();
+    const cancel = rowFor(list, fileName).querySelector('.extract-cancel');
+    assert.equal(cancel.hidden, false);
+    assert.equal(cancel.textContent, '取消旧版本提取');
+    assert.equal(cancel.dataset.hash, oldHash);
+    oldRow.querySelector('.extract-cancel').click();
+    cancel.dataset.hash = oldHash.slice(0, -1) + (oldHash.endsWith('0') ? '1' : '0');
+    cancel.click();
+    assert.equal(signal.aborted, false, 'a detached row or a mismatched full hash cannot cancel the task');
+    cancel.dataset.hash = oldHash;
+    cancel.click();
+    assert.equal(signal.aborted, true);
+  } finally {
+    unblockPage.resolve();
+    await run;
+  }
+  assert.equal(releases, 1);
+  const row = rowFor(list, fileName);
+  assert.equal(row.querySelector('.extract-cancel').hidden, true);
+  assert.equal(row.querySelector('.extract-start').disabled, false);
+  const ref = { courseId, fileName, hash: oldHash, kind: 'pdf-page', number: 1 };
+  assert.deepEqual(pageItemsOf(row).map((item) => [item.dataset.hash, item.dataset.number]), [[oldHash, '1']]);
+  assert.equal((await extractApi.resolveSourceRef(backend, ref)).text, EXPECTED_PDF_PAGES[0]);
+  assert.equal(await extractApi.resolveSourceRef(backend, { ...ref, number: 2 }), null);
+  const txt = rowFor(list, 'notes.txt');
+  await txt.querySelector('.extract-start').click();
+  assert.match(txt.querySelector('.extract-status').textContent, /complete/);
+  assert.equal(pageItemsOf(txt).length, 3);
+  await row.querySelector('.versions-toggle').click();
+  await row.querySelector('.version-list').children[0].querySelector('button').click();
+  await row.querySelector('.download').click();
+  assert.deepEqual(new Uint8Array(await downloads[0].blob.arrayBuffer()), original);
+  assert.deepEqual(new Uint8Array(await downloads[1].blob.arrayBuffer()), replacement);
+});
+
+test('reopening the app keeps PDF pages, TXT/MD lines, kinds, numbers and text identical', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'T2 UI reopen');
+  await importFiles(backend, courseId, [
+    { name: 'sample.pdf', bytes: SAMPLE_PDF() },
+    { name: 'notes.txt', bytes: SAMPLE_TXT() },
+    { name: 'notes.md', bytes: SAMPLE_MD() },
+  ]);
+  const first = await openApp(t, backend);
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  for (const fileName of ['sample.pdf', 'notes.txt', 'notes.md']) {
+    await rowFor(first.get('entry-list'), fileName).querySelector('.extract-start').click();
+  }
+  const snapshot = (app) => {
+    const out = {};
+    for (const fileName of ['sample.pdf', 'notes.txt', 'notes.md']) {
+      const row = rowFor(app.get('entry-list'), fileName);
+      out[fileName] = pageItemsOf(row).map((n) => ({
+        kind: n.dataset.kind,
+        number: n.dataset.number,
+        hash: n.dataset.hash,
+        text: n.children.find((c) => c.className === 'page-text').textContent,
+      }));
+    }
+    return out;
+  };
+  const before = snapshot(first);
+
+  // Reopen (new module instance, same persisted backend state).
+  const second = await openApp(t, backend);
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  const after = snapshot(second);
+  assert.deepEqual(after, before);
+  assert.deepEqual(before['sample.pdf'].map((n) => n.kind), ['pdf-page', 'pdf-page', 'pdf-page']);
+  assert.deepEqual(before['sample.pdf'].map((n) => n.number), ['1', '2', '3']);
+  assert.deepEqual(before['notes.txt'].map((n) => n.kind), ['text-line', 'text-line', 'text-line']);
+  assert.deepEqual(before['notes.txt'].map((n) => n.text),
+    ['alpha line one', 'beta line two', 'gamma line three']);
+  assert.deepEqual(before['notes.md'].map((n) => n.number), ['1', '2', '3', '4']);
+  assert.deepEqual(before['notes.md'].map((n) => n.text), ['# Heading', '', '- point one', '- point two']);
+
+  // Opening a reference renders the same original text through the
+  // resolver in both instances.
+  const openOne = async (app, fileName, index) => {
+    const row = rowFor(app.get('entry-list'), fileName);
+    await openButtonsOf(row)[index].click();
+    return refDetailsOf(row)[0].textContent;
+  };
+  const detailBefore = await openOne(first, 'sample.pdf', 2);
+  const detailAfter = await openOne(second, 'notes.txt', 1);
+  assert.equal(detailBefore, `Page 3 \u00b7 sample.pdf @ ${before['sample.pdf'][2].hash.slice(0, 12)}: ${EXPECTED_PDF_PAGES[2]}`);
+  assert.equal(detailAfter, `Line 2 \u00b7 notes.txt @ ${before['notes.txt'][1].hash.slice(0, 12)}: beta line two`);
+});
+
+test('switching the active version keeps old references opening the old original text', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'T2 UI versions');
+  await importFiles(backend, courseId, [
+    { name: 'notes.txt', bytes: SAMPLE_TXT() },
+  ]);
+  const app = await openApp(t, backend);
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  const row = rowFor(app.get('entry-list'), 'notes.txt');
+  await row.querySelector('.extract-start').click();
+  const oldHash = pageItemsOf(row)[1].dataset.hash;
+
+  // Same name, different bytes: pending candidate, then activated. The
+  // fake DOM cannot render a candidate row's innerHTML, so the decision
+  // is applied directly and the library is reloaded through the real
+  // course-select change handler.
+  const second = (await importFiles(backend, courseId, [
+    { name: 'notes.txt', bytes: bytesOf('completely different content\nline 2') },
+  ])).candidates[0];
+  await applyCandidate(backend, courseId, 'notes.txt', second.hash);
+  const select = app.get('course-select');
+  select.value = courseId;
+  await select.handlers.change();
+  const updatedRow = rowFor(app.get('entry-list'), 'notes.txt');
+  // The superseded version stays citable immediately; the new active
+  // version gains its own committed references only after it is
+  // extracted, which is what a user switching versions would do next.
+  await updatedRow.querySelector('.extract-start').click();
+  const oldOpen = openButtonsOf(updatedRow).find((btn, i) => {
+    const items = pageItemsOf(updatedRow);
+    return items[i]?.dataset.hash === oldHash && items[i]?.dataset.number === '2';
+  });
+  assert.ok(oldOpen, 'the superseded version keeps its open-reference button');
+
+  // Superseded version keeps its own committed reference rows.
+  const groups = updatedRow.querySelector('.page-list').children
+    .filter((n) => n.className === 'page-group');
+  assert.equal(groups.length, 2, 'old and new version references both stay listed');
+  const kept = groups.find((n) => n.dataset.hash === oldHash);
+  assert.ok(kept, 'the superseded hash keeps its group');
+  assert.equal(kept.dataset.active, 'false');
+
+  // The old reference still opens the old original text.
+  await oldOpen.click();
+  const detail = refDetailsOf(updatedRow).at(-1);
+  assert.equal(detail.dataset.kind, 'text-line');
+  assert.equal(detail.dataset.number, '2');
+  assert.equal(detail.dataset.hash, oldHash);
+  assert.equal(detail.textContent, `Line 2 \u00b7 notes.txt @ ${oldHash.slice(0, 12)}: beta line two`);
+});
+
+test('PDF worker failure still extracts TXT/MD and downloads every original byte-identically', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'T2 UI degradation');
+  const { hash: pdfHash } = (await importFiles(backend, courseId, [
+    { name: 'sample.pdf', bytes: SAMPLE_PDF() },
+  ])).imported[0];
+  const { hash: txtHash } = (await importFiles(backend, courseId, [
+    { name: 'notes.txt', bytes: SAMPLE_TXT() },
+  ])).imported[0];
+  const { hash: mdHash } = (await importFiles(backend, courseId, [
+    { name: 'notes.md', bytes: SAMPLE_MD() },
+  ])).imported[0];
+
+  // PDF loader that fails while loading (worker load failure). TXT/MD
+  // keep using the real extraction path.
+  let pdfFailures = 0;
+  const failingPdfLoader = async () => {
+    pdfFailures += 1;
+    throw new Error('simulated PDF worker load failure');
+  };
+  const { get, downloads } = await openApp(t, backend);
+  globalThis.selectionTestExtractDocument = (backendArg, courseIdArg, fileNameArg, hashArg, options) => {
+    if (fileNameArg === 'sample.pdf') {
+      return extractApi.extractDocument(backendArg, courseIdArg, fileNameArg, hashArg, {
+        ...options,
+        pdfjsFactory: failingPdfLoader,
+      });
+    }
+    return realExtractDocument(backendArg, courseIdArg, fileNameArg, hashArg, options);
+  };
+
+  const pdfRow = rowFor(get('entry-list'), 'sample.pdf');
+  await pdfRow.querySelector('.extract-start').click();
+  assert.equal(pdfFailures, 1, 'the PDF run failed through the injected worker failure');
+  assert.equal(get('app-error').hidden, false, 'the failure is surfaced, not swallowed');
+  assert.equal(pageItemsOf(pdfRow).length, 0, 'no PDF page is citable after the failure');
+
+  // TXT and MD still extract behind the failed PDF run.
+  await rowFor(get('entry-list'), 'notes.txt').querySelector('.extract-start').click();
+  await rowFor(get('entry-list'), 'notes.md').querySelector('.extract-start').click();
+  assert.deepEqual(
+    pageItemsOf(rowFor(get('entry-list'), 'notes.txt')).map((n) => n.children
+      .find((c) => c.className === 'page-text').textContent),
+    ['alpha line one', 'beta line two', 'gamma line three'],
+  );
+  assert.deepEqual(
+    pageItemsOf(rowFor(get('entry-list'), 'notes.md')).map((n) => n.children
+      .find((c) => c.className === 'page-text').textContent),
+    ['# Heading', '', '- point one', '- point two'],
+  );
+
+  // Every original stays byte-identically downloadable from the rows.
+  await rowFor(get('entry-list'), 'sample.pdf').querySelector('.download').click();
+  await rowFor(get('entry-list'), 'notes.txt').querySelector('.download').click();
+  await rowFor(get('entry-list'), 'notes.md').querySelector('.download').click();
+  assert.equal(downloads.length, 3);
+  const byName = (name) => downloads.find((f) => f.name === name);
+  assert.deepEqual(new Uint8Array(await byName('sample.pdf').blob.arrayBuffer()), SAMPLE_PDF());
+  assert.deepEqual(new Uint8Array(await byName('notes.txt').blob.arrayBuffer()), SAMPLE_TXT());
+  assert.deepEqual(new Uint8Array(await byName('notes.md').blob.arrayBuffer()), SAMPLE_MD());
+  assert.equal(pdfHash.length, 64);
+  assert.ok(txtHash !== mdHash);
 });
 
 test('only the most recent file selection can be confirmed', async (t) => {

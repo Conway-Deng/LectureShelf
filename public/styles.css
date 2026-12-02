@@ -190,3 +190,68 @@ input[type="file"] { margin: 0.25rem 0; }
 .samples h2 { font-size: 1rem; margin: 0 0 0.5rem; }
 .samples ul { margin: 0; padding-left: 1.25rem; }
 .samples a { color: inherit; }
+
+/* ---- T2 extraction UI ----
+   All layouts use :not([hidden]) so the hidden attribute always wins
+   over display, exactly like the other collapsible lists. */
+.extract-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+}
+.extract-actions button { font-size: 0.8rem; padding: 0.3rem 0.6rem; }
+.extract-actions button[hidden] { display: none; }
+.extract-status:not([hidden]) {
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  word-break: break-all;
+  margin: 0.4rem 0 0;
+}
+.page-list:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0 0 0.75rem;
+  border-left: 2px solid var(--card-border);
+  font-size: 0.85rem;
+}
+.page-group {
+  font-family: ui-monospace, monospace;
+  font-size: 0.78rem;
+  color: var(--muted);
+  word-break: break-all;
+  margin: 0.25rem 0 0.1rem;
+}
+.page-group[data-active="true"] { color: inherit; font-weight: 600; }
+.page-item {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.page-label {
+  font-family: ui-monospace, monospace;
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.page-text {
+  flex: 1 1 14rem;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.page-open { font-size: 0.75rem; padding: 0.15rem 0.45rem; }
+.ref-detail:not([hidden]) {
+  margin: 0.4rem 0 0 0.75rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  background: inherit;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

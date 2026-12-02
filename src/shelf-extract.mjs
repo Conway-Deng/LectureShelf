@@ -1,0 +1,596 @@
+// Test-only probe: lets tests observe the exact moment the queue entry
+// settles. The extraction queue must only release the next document after
+// the previous run loading-task disposal completed, so a queued TXT run
+// may not observe any earlier state.
+export const stateObservation = { queueEmpty: Promise.resolve() };
+const __settle = (entry) => { stateObservation.queueEmpty = entry; return entry; };
+
+// T2 extraction: page/line anchors over immutable versions.
+//
+// Contract (Phase 9/10 + CR-20261201-ILMU-FLASH):
+//  - Extraction runs one document at a time against a version's original
+//    bytes (never mutated; PDF.js receives a private copy).
+//  - PDF: physical pages, 1-based. TXT/MD: UTF-8 lines, 1-based, with
+//    BOM stripped from line 1 and CRLF/CR/LF all treated as line ends.
+//  - Each page (or whole text file in one atomic unit) is committed
+//    together with its resume cursor in a single transaction.
+//  - Cancellation awaits loading-task disposal (task.destroy()) before
+//    resolving, preserves committed checkpoints and leaves the original
+//    bytes untouched.
+//  - SourceRefs are pinned to an immutable (course, file name, hash)
+//    triple: switching the entry's active version can never change what
+//    an existing ref resolves to.
+//
+// Record layout (stores "extractions", "pages"):
+//   extractions courseId~fileName~hash      -> { status, nextPage, pageCount, kind, updatedAt }
+//   pages       courseId~fileName~hash~num  -> { ref, text, number }
+//
+// Concurrency model:
+//   extractDocument serializes every document run (PDF, TXT and MD alike)
+//   through one module-global queue. A run only leaves the queue after
+//   its loading task disposal completed, so a second document can never
+//   start while the first PDF is initializing, extracting or disposing.
+//   The queue itself is also abort-aware: an abort while waiting for the
+//   queue rejects immediately without starting the run.
+
+import {
+  blobKeyFor,
+  versionKeyFor,
+  nowStamp,
+  shortHash,
+} from './shelf-core.mjs';
+
+export const PDFJS_VERSION = '6.5.438';
+export const PDFJS_ROOT = `/vendor/pdfjs-dist@${PDFJS_VERSION}`;
+export const PDFJS_FILES = {
+  module: `${PDFJS_ROOT}/build/pdf.min.mjs`,
+  worker: `${PDFJS_ROOT}/build/pdf.worker.min.mjs`,
+};
+const SEP = '';
+
+export function extractionKeyFor(courseId, fileName, hash) {
+  return `${courseId}${SEP}${fileName}${SEP}${hash}`;
+}
+
+export function pageKeyFor(courseId, fileName, hash, number) {
+  return `${courseId}${SEP}${fileName}${SEP}${hash}${SEP}${number}`;
+}
+
+export function sourceRefFor(courseId, fileName, hash, kind, number, text) {
+  return {
+    courseId,
+    fileName,
+    hash,
+    kind, // "pdf-page" | "text-line"
+    number,
+    text,
+    // Display id carries the short hash only. It is never a lookup key:
+    // every resolver reads the full immutable triple from the stored ref.
+    id: `${courseId}~${fileName}~${shortHash(hash)}~${kind}~${number}`,
+  };
+}
+
+export function kindForFileName(fileName) {
+  const name = String(fileName ?? '').toLowerCase();
+  if (name.endsWith('.pdf')) return 'pdf-page';
+  if (name.endsWith('.txt') || name.endsWith('.md')) return 'text-line';
+  return null;
+}
+
+// UTF-8 line splitter: 1-based lines, BOM removed from the first line,
+// CR, LF and CRLF all end lines, trailing terminator adds no empty line.
+export function splitTextLines(bytes) {
+  let start = 0;
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) start = 3;
+  const text = new TextDecoder('utf-8').decode(bytes.subarray(start));
+  if (text === '') return [];
+  const lines = [];
+  let line = '';
+  let prevCr = false;
+  for (const ch of text) {
+    if (ch === '\r' || ch === '\n') {
+      if (prevCr && ch === '\n') { prevCr = false; continue; }
+      lines.push(line);
+      line = '';
+      prevCr = ch === '\r';
+    } else {
+      line += ch;
+      prevCr = false;
+    }
+  }
+  if (line !== '' || lines.length === 0) lines.push(line);
+  return lines;
+}
+
+function cancellationError(committed) {
+  const err = new Error('extraction cancelled');
+  err.name = 'ExtractionCancelled';
+  if (committed !== undefined) err.committed = committed;
+  return err;
+}
+
+// One shared serial queue (module-global): the next document can only
+// begin after the previous run finished disposal.
+let extractionQueue = Promise.resolve();
+function serializeExtraction(run, signal) {
+  // One serial queue: the next document only begins after the previous
+  // run finished disposal. The queue entry settles exactly when the run
+  // (including its finally loading-task disposal) settles, so a queued
+  // TXT/MD run can never overtake a PDF that is still initializing,
+  // extracting or disposing.
+  let started = false;
+  const runEntry = async () => {
+    // The caller aborted while this document was still queued: never
+    // start the run (no loader, no backend write, no disposal).
+    if (signal?.aborted) throw cancellationError();
+    // From this point the run owns the queue slot: an abort unwinds the
+    // run itself, and the entry stays pending until the run, including
+    // its finally disposal, has fully settled.
+    started = true;
+    return run();
+  };
+  const entry = extractionQueue.then(runEntry, runEntry);
+  // Keep the chain alive regardless of individual run failures and
+  // advance the queue only after the previous run finished disposal.
+  extractionQueue = __settle(entry.then(() => {}, () => {}));
+  if (!signal) return entry;
+  if (signal.aborted) return Promise.reject(cancellationError());
+  // Cancellation while still queued rejects immediately and never starts
+  // the document. Once the run started, the caller-visible promise may
+  // only settle together with the run: cancellation stays pending until
+  // the loading-task disposal completed, exactly like the run itself.
+  return Promise.race([
+    entry,
+    new Promise((_, reject) => {
+      const onAbort = () => {
+        // The run itself now owns cancellation timing: its finally block
+        // awaits task.destroy() before the outcome settles.
+        if (started) return;
+        reject(cancellationError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      entry.then(
+        () => signal.removeEventListener('abort', onAbort),
+        () => signal.removeEventListener('abort', onAbort),
+      );
+    }),
+  ]);
+}
+export async function readExtraction(backend, courseId, fileName, hash) {
+  const txn = backend.transaction(['extractions', 'pages'], {});
+  const record = await txn.get('extractions', extractionKeyFor(courseId, fileName, hash));
+  await txn.done;
+  return record ?? null;
+}
+
+// Exact-identity page listing: courseId, fileName and hash must all
+// match the stored page record. A string prefix over composite keys can
+// match a foreign record (e.g. hash "a1..." when asking for "a"), so the
+// filter compares the whole triple field by field.
+export async function listExtractedPages(backend, courseId, fileName, hash) {
+  const txn = backend.transaction(['extractions', 'pages'], {});
+  try {
+    const record = await txn.get('extractions', extractionKeyFor(courseId, fileName, hash));
+    const all = await txn.getAll('pages');
+    const pages = (Array.isArray(all) ? all : [])
+      .filter((p) => p && p.ref
+        && p.ref.courseId === courseId
+        && p.ref.fileName === fileName
+        && p.ref.hash === hash
+        && p.ref.number >= 1)
+      .sort((a, b) => a.ref.number - b.ref.number);
+    await txn.done;
+    return { record, pages };
+  } catch (error) {
+    await txn.abort?.();
+    throw error;
+  }
+}
+
+// A stored ref keeps resolving through its own immutable hash even after
+// the entry's active version changed. The kind is part of the lookup: a
+// "pdf-page" ref must never resolve to a "text-line" record and vice
+// versa, even when both live under the same course/file/hash.
+export async function resolveSourceRef(backend, ref) {
+  if (!ref || (ref.kind !== 'pdf-page' && ref.kind !== 'text-line')) {
+    throw new TypeError('invalid source ref kind');
+  }
+  if (typeof ref.number !== 'number' || !Number.isInteger(ref.number) || ref.number < 1) {
+    throw new TypeError('invalid source ref number');
+  }
+  const { pages } = await listExtractedPages(backend, ref.courseId, ref.fileName, ref.hash);
+  const page = pages.find((p) => p.ref.number === ref.number && p.ref.kind === ref.kind);
+  if (!page) return null;
+  return { ref: page.ref, text: page.text, key: page.key };
+}
+
+function validateBackend(backend) {
+  if (!backend || typeof backend.transaction !== 'function') {
+    throw new TypeError('backend must provide transaction()');
+  }
+}
+
+// Fetch a version's original bytes through a read-only transaction.
+// The bytes handed out are always a private copy.
+async function readVersionBytes(backend, courseId, fileName, hash) {
+  const txn = backend.transaction(['versions', 'blobs'], {});
+  try {
+    const version = await txn.get('versions', versionKeyFor(courseId, fileName, hash));
+    if (!version) throw new Error(`unknown version: ${fileName} @ ${hash}`);
+    const stored = await txn.get('blobs', blobKeyFor(courseId, hash));
+    await txn.done;
+    if (!(stored instanceof Uint8Array)) throw new Error(`original bytes missing: ${fileName}`);
+    return new Uint8Array(stored);
+  } catch (error) {
+    await txn.abort?.();
+    throw error;
+  }
+}
+
+// TXT/MD: the whole file commits atomically (a text file cannot be
+// half-imported), cursor = number of lines committed.
+async function extractText(backend, courseId, fileName, hash, { signal } = {}) {
+  if (signal?.aborted) throw cancellationError();
+  const txn = backend.transaction(
+    ['courses', 'versions', 'entries', 'blobs', 'extractions', 'pages'],
+    { signal },
+  );
+  const key = extractionKeyFor(courseId, fileName, hash);
+  try {
+    const version = await txn.get('versions', versionKeyFor(courseId, fileName, hash));
+    if (!version) throw new Error(`unknown version: ${fileName} @ ${hash}`);
+    const stored = await txn.get('blobs', blobKeyFor(courseId, hash));
+    if (!(stored instanceof Uint8Array)) throw new Error(`original bytes missing: ${fileName}`);
+    const original = new Uint8Array(stored); // private copy; stored bytes untouched
+    const lines = splitTextLines(original);
+    const record = {
+      key,
+      courseId,
+      fileName,
+      hash,
+      kind: 'text-line',
+      status: 'complete',
+      nextPage: lines.length + 1,
+      pageCount: lines.length,
+      lineCount: lines.length,
+      updatedAt: nowStamp(),
+    };
+    await txn.put('extractions', key, record);
+    for (let i = 0; i < lines.length; i += 1) {
+      const number = i + 1;
+      await txn.put('pages', pageKeyFor(courseId, fileName, hash, number), {
+        key: pageKeyFor(courseId, fileName, hash, number),
+        courseId,
+        fileName,
+        hash,
+        ref: sourceRefFor(courseId, fileName, hash, 'text-line', number, lines[i]),
+        text: lines[i],
+        number,
+      });
+    }
+    await txn.done;
+    return { record, committed: lines.length, kind: 'text-line' };
+  } catch (error) {
+    await txn.abort?.();
+    if (signal?.aborted || error?.name === 'ExtractionCancelled') {
+      throw cancellationError();
+    }
+    throw error;
+  }
+}
+
+// Wrap a step promise so an abort rejects it promptly. A stalled
+// Imports and PDF.js operations may settle after the extraction has stopped.
+function abortAware(promise, signal, makeError = cancellationError) {
+  if (!signal) return promise;
+  let onAbort;
+  const abort = new Promise((_, reject) => {
+    onAbort = () => reject(makeError());
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  // Race even if already aborted so a late rejection is still observed.
+  return Promise.race([abort, promise]).finally(() => {
+    signal.removeEventListener('abort', onAbort);
+  });
+}
+
+// PDF: per-page atomic commit plus cursor. pdfjsFactory is injectable so
+// tests can simulate worker load failure and stalls; production uses
+// loadPdfDocument below. Contract of the factory return value:
+//   { numPages(): Promise<number>, getPage(n): Promise<{getText(): Promise<string>}>,
+//     dispose(): Promise<void>, task? }
+//
+// The factory must register its loading-task cleanup with
+// registerDisposal so that an abort during initialization (before
+// task.promise settles) still runs and awaits task.destroy().
+function extractPdf(backend, courseId, fileName, hash, {
+  signal, pdfjsFactory = null, pageSink = null, restart = false,
+}) {
+  const key = extractionKeyFor(courseId, fileName, hash);
+  let document = null;
+  let committed = 0;
+
+  // Single disposal point, exactly once per run. Loaders register their
+  // release callback immediately (the production PDF.js loading task
+  // registers right after getDocument() returns, before task.promise
+  // settles), so an abort during initialization still runs and awaits
+  // task.destroy(). Disposal may itself be asynchronous and gated: the
+  // run cannot settle, and the extraction queue cannot advance, until
+  // disposal has finished.
+  let dispose = null;
+  const disposeDocument = async () => {
+    if (dispose) {
+      const fn = dispose;
+      dispose = null; // exactly-once even on double invocation
+      try { await fn(); } catch { /* disposal must never mask the outcome */ }
+    } else if (document && typeof document.dispose === 'function') {
+      try { await document.dispose(); } catch { /* already destroyed */ }
+    }
+    document = null;
+  };
+  const registerDisposal = (fn) => {
+    if (typeof fn !== 'function') return;
+    if (dispose) throw new Error('extraction disposal already registered');
+    dispose = fn;
+  };
+
+  const run = async () => {
+    const loader = pdfjsFactory ?? loadPdfDocument;
+    try {
+      document = await loader(courseId, fileName, hash, async () => {
+        if (signal?.aborted) throw cancellationError();
+        return readVersionBytes(backend, courseId, fileName, hash);
+      }, { signal, registerDisposal });
+      // Loader settled: disposal may already be registered through
+      // registerDisposal above, or through the returned object.
+      if (typeof document?.dispose === 'function' && !dispose) {
+        dispose = document.dispose.bind(document);
+      }
+
+      let existing = null;
+      if (!restart) existing = await readExtraction(backend, courseId, fileName, hash);
+      if (existing?.status === 'complete' && !restart) {
+        return { record: existing, committed: 0, kind: 'pdf-page', resumed: true };
+      }
+      const nextPageStart = restart ? 1 : existing?.nextPage ?? 1;
+
+      const checkAbort = () => {
+        if (signal?.aborted) throw cancellationError(committed);
+      };
+      let nextPage = nextPageStart;
+      const total = await abortAware(document.numPages(), signal);
+      for (; nextPage <= total; nextPage += 1) {
+        checkAbort();
+        const page = await abortAware(document.getPage(nextPage), signal);
+        checkAbort();
+        const text = await abortAware(page.getText(), signal);
+        checkAbort();
+        const ref = sourceRefFor(courseId, fileName, hash, 'pdf-page', nextPage, text);
+        // Atomic: the page row and the resume cursor commit together.
+        const txn = backend.transaction(['extractions', 'pages'], { signal });
+        try {
+          await txn.put('extractions', key, {
+            key,
+            courseId,
+            fileName,
+            hash,
+            kind: 'pdf-page',
+            status: nextPage === total ? 'complete' : 'in-progress',
+            nextPage: nextPage + 1,
+            pageCount: total,
+            updatedAt: nowStamp(),
+          });
+          await txn.put('pages', pageKeyFor(courseId, fileName, hash, nextPage), {
+            key: pageKeyFor(courseId, fileName, hash, nextPage),
+            courseId,
+            fileName,
+            hash,
+            ref,
+            text,
+            number: nextPage,
+          });
+          await txn.done;
+        } catch (error) {
+          await txn.abort?.();
+          throw error;
+        }
+        committed += 1;
+        if (pageSink) await pageSink({ number: nextPage, text, total });
+      }
+      return {
+        record: await readExtraction(backend, courseId, fileName, hash),
+        committed,
+        kind: 'pdf-page',
+      };
+    } catch (error) {
+      if (error?.name === 'ExtractionCancelled' || signal?.aborted) {
+        throw cancellationError(committed);
+      }
+      throw error;
+    } finally {
+      // Always await loading-task disposal (task.destroy()) exactly once
+      // before the run settles, on success, failure and cancel.
+      await disposeDocument();
+    }
+  };
+
+  return serializeExtraction(run, signal);
+}
+
+export async function extractDocument(
+  backend,
+  courseId,
+  fileName,
+  hash,
+  {
+    signal,
+    pdfjsFactory = null,
+    pageSink = null,
+    restart = false,
+  } = {},
+) {
+  validateBackend(backend);
+  const kind = kindForFileName(fileName);
+  if (kind === null) {
+    throw new Error(`unsupported file type for extraction: ${fileName}`);
+  }
+  if (kind === 'text-line') {
+    return serializeExtraction(
+      () => extractText(backend, courseId, fileName, hash, { signal }),
+      signal,
+    );
+  }
+  return extractPdf(backend, courseId, fileName, hash, {
+    signal, pdfjsFactory, pageSink, restart,
+  });
+}
+
+export function itemsToText(items) {
+  const text = [];
+  for (const item of items) {
+    if (typeof item.str !== 'string') continue;
+    text.push(item.str);
+    if (item.hasEOL) text.push('\n');
+  }
+  return text.join('').trim();
+}
+
+// PDF.js 6.5.438 uses separate main and document message handlers on one
+// port. The callback IDs overlap, so match replies by both endpoints.
+function workerCallbackKey(sourceName, targetName, callbackId) {
+  return JSON.stringify([sourceName, targetName, callbackId]);
+}
+
+function createPdfWorkerPort() {
+  const nativeWorker = new Worker(PDFJS_FILES.worker, { type: 'module' });
+  const port = new EventTarget();
+  const pending = new Map();
+  const lifetime = new AbortController();
+  const listeners = new AbortController();
+  let terminated = false;
+
+  const forward = (data) => port.dispatchEvent(new MessageEvent('message', { data }));
+  const settleLocally = ({ action, sourceName, targetName, callbackId }) => {
+    const reply = { sourceName: targetName, targetName: sourceName, callbackId };
+    // CallbackKind in the pinned PDF.js message protocol.
+    if (action === 'GetDocRequest') {
+      forward({
+        ...reply,
+        callback: 2,
+        reason: { name: 'AbortException', message: 'PDF worker terminated' },
+      });
+    } else {
+      forward({ ...reply, callback: 1, data: null });
+    }
+  };
+  const terminate = (reason) => {
+    if (terminated) return;
+    terminated = true;
+    nativeWorker.terminate();
+    for (const request of pending.values()) settleLocally(request);
+    pending.clear();
+    lifetime.abort(reason);
+  };
+  const fail = (cause) => terminate(new Error('PDF worker communication failed', { cause }));
+
+  port.postMessage = (message, transfers) => {
+    const { action, sourceName, targetName, callbackId } = message;
+    const tracked = callbackId !== undefined && (action === 'GetDocRequest' || action === 'Terminate');
+    if (terminated) {
+      // task.destroy() may send Terminate after the native worker is gone.
+      if (tracked) settleLocally(message);
+      return;
+    }
+    if (tracked) pending.set(workerCallbackKey(sourceName, targetName, callbackId), message);
+    try {
+      nativeWorker.postMessage(message, transfers ?? []);
+    } catch (error) {
+      fail(error);
+    }
+  };
+
+  const options = { signal: listeners.signal };
+  nativeWorker.addEventListener('message', ({ data }) => {
+    if (terminated) return;
+    if (data.callback) {
+      pending.delete(workerCallbackKey(data.targetName, data.sourceName, data.callbackId));
+    }
+    forward(data);
+  }, options);
+  nativeWorker.addEventListener('error', fail, options);
+  nativeWorker.addEventListener('messageerror', fail, options);
+
+  return { port, terminate, lifetime: lifetime.signal, removeListeners: () => listeners.abort() };
+}
+
+export async function loadPdfDocument(courseId, fileName, hash, getBytes, {
+  importModule = null, signal = null, registerDisposal = null,
+} = {}) {
+  const bytes = await getBytes();
+  if (signal?.aborted) throw cancellationError();
+  const pdfjs = await abortAware(
+    importModule ? importModule() : import(/* webpackIgnore: true */ PDFJS_FILES.module),
+    signal,
+  );
+  if (signal?.aborted) throw cancellationError();
+
+  // Injected loaders may provide a loading-task stub without a PDFWorker.
+  const owned = !importModule || pdfjs.PDFWorker ? createPdfWorkerPort() : null;
+  const stopWorker = () => owned?.terminate();
+  const watchWorker = (promise) => abortAware(promise, owned?.lifetime, () => owned.lifetime.reason);
+  let pdfWorker;
+  let task;
+  let releasePromise;
+  const release = () => {
+    releasePromise ??= Promise.resolve().then(async () => {
+      stopWorker();
+      try {
+        await task?.destroy();
+      } catch { /* disposal must never mask the extraction outcome */ }
+      try {
+        await pdfWorker?.destroy();
+      } finally {
+        owned?.removeListeners();
+        signal?.removeEventListener('abort', stopWorker);
+      }
+    });
+    return releasePromise;
+  };
+
+  if (owned) signal?.addEventListener('abort', stopWorker, { once: true });
+  try {
+    if (owned) pdfWorker = new pdfjs.PDFWorker({ port: owned.port });
+    task = pdfjs.getDocument({
+      // PDF.js transfers this buffer to the worker.
+      data: new Uint8Array(bytes),
+      useWorkerFetch: false,
+      isEvalSupported: false,
+      disableWorkerRendering: true,
+      worker: pdfWorker,
+      cMapUrl: `${PDFJS_ROOT}/cmaps/`,
+      cMapPacked: true,
+      standardFontDataUrl: `${PDFJS_ROOT}/standard_fonts/`,
+      wasmUrl: `${PDFJS_ROOT}/wasm/`,
+    });
+    registerDisposal?.(release);
+    const pdf = await abortAware(watchWorker(task.promise), signal);
+    return {
+      task,
+      numPages: async () => pdf.numPages,
+      getPage: async (n) => {
+        const page = await watchWorker(pdf.getPage(n));
+        return {
+          getText: async () => {
+            const content = await watchWorker(page.getTextContent());
+            return itemsToText(content.items);
+          },
+        };
+      },
+      dispose: release,
+    };
+  } catch (error) {
+    try { await release(); } catch { /* preserve the extraction outcome */ }
+    throw error;
+  }
+}

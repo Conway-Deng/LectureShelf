@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createBackend } from './shelf-backend-node.mjs';
+import { createBackend } from './backend/node-backend.mjs';
 import {
   applyCandidate,
   ensureCourse,

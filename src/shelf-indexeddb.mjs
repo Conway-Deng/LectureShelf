@@ -7,21 +7,59 @@
 //     the transaction has actually settled (onabort/oncomplete), so callers
 //     can await rollback completion before inspecting the store
 //   - txn.done settles with commit (oncomplete) or failure/abort
-export async function createIndexedDBBackend({ dbName = 'lectureshelf', version = 1 } = {}) {
+//
+// Schema history:
+//   1: courses, blobs, versions, entries (T1 import)
+//   2: adds extractions and pages (T2 page/line anchors). Existing v1
+//      databases are upgraded in place; the upgrade loop is idempotent so
+//      re-running it (fresh create, v1->v2, or a partially upgraded db)
+//      always ends with all six stores present.
+export const STORES = [
+  'courses',
+  'blobs',
+  'versions',
+  'entries',
+  'extractions',
+  'pages',
+];
+export const SCHEMA_VERSION = 2;
+
+export async function createIndexedDBBackend({ dbName = 'lectureshelf', version = SCHEMA_VERSION, onVersionChange } = {}) {
   if (typeof indexedDB === 'undefined') {
     throw new Error('IndexedDB is unavailable in this environment');
   }
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open(dbName, version);
+    let blocked = false;
+    request.onblocked = () => {
+      blocked = true;
+      reject(new DOMException('Close other LectureShelf tabs, then reload this page to upgrade local storage. Your saved courses are kept.', 'BlockedError'));
+    };
     request.onupgradeneeded = () => {
+      // The browser cannot cancel a queued open. Roll back its late upgrade
+      // so the tab that explicitly retries owns the upgrade and connection.
+      if (blocked) {
+        request.transaction.abort();
+        return;
+      }
       const { result } = request;
-      for (const store of ['courses', 'blobs', 'versions', 'entries']) {
+      for (const store of STORES) {
         if (!result.objectStoreNames.contains(store)) {
           result.createObjectStore(store);
         }
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const opened = request.result;
+      if (blocked) opened.close();
+      else {
+        opened.onversionchange = () => {
+          opened.close();
+          onVersionChange?.();
+        };
+        resolve(opened);
+      }
+    };
     request.onerror = () => reject(request.error ?? new Error('failed to open IndexedDB'));
   });
   return {
@@ -30,6 +68,11 @@ export async function createIndexedDBBackend({ dbName = 'lectureshelf', version 
     transaction(stores, options = {}) {
       if (!Array.isArray(stores) || stores.length === 0) {
         throw new Error('transaction needs a non-empty store list');
+      }
+      for (const store of stores) {
+        if (!STORES.includes(store)) {
+          throw new Error(`unknown object store: ${store}`);
+        }
       }
       if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) {
         throw new TypeError('signal must be an AbortSignal');

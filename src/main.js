@@ -18,6 +18,12 @@ import {
   listPendingCandidates,
   listVersions,
 } from './shelf-import.mjs';
+import {
+  extractDocument,
+  kindForFileName,
+  listExtractedPages,
+  resolveSourceRef,
+} from './shelf-extract.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -46,6 +52,15 @@ const state = {
   pending: [],
   selectionId: 0,
   importAbort: null,
+  // One extraction run at a time in the UI as well: extractDocument
+  // serializes backend runs globally, and the UI disables other starts
+  // while a run is in flight so status messages never interleave.
+  extractAbort: null,
+  extractKey: null,
+  // fileName -> activeHash snapshot per rendered course row. Kept in
+  // sync on every refreshLibrary so operations are pinned to the exact
+  // immutable version shown when the row rendered.
+  extractionRows: new Map(),
 };
 
 function fmtBytes(n) {
@@ -108,27 +123,287 @@ async function refreshCourses() {
 async function refreshLibrary() {
   const courseId = state.courseId;
   const request = ++state.libraryRequest;
+  state.extractionRows.clear();
   els.entryList.replaceChildren();
   els.library.hidden = true;
   if (!courseId) return;
   const entries = await listCourseEntries(state.backend, courseId);
   if (request !== state.libraryRequest || courseId !== state.courseId) return;
   for (const entry of entries) {
+    if (request !== state.libraryRequest || courseId !== state.courseId) return;
     const li = document.createElement('li');
     li.className = 'entry';
+    li.dataset.courseId = entry.courseId;
+    li.dataset.fileName = entry.fileName;
     li.innerHTML = `
       <div class="entry-head">
         <span class="entry-name" title="${esc(entry.fileName)}">${esc(entry.fileName)}</span>
         <button type="button" class="download secondary" data-file="${esc(entry.fileName)}">Get active original</button>
         <button type="button" class="versions-toggle secondary" data-file="${esc(entry.fileName)}" aria-expanded="false">Versions (${entry.versions.length})</button>
       </div>
+      <div class="extract-actions">
+        <button type="button" class="extract-start primary" data-file="${esc(entry.fileName)}">Extract &amp; index</button>
+        <button type="button" class="extract-cancel secondary" data-file="${esc(entry.fileName)}" hidden>Cancel extraction</button>
+      </div>
+      <p class="extract-status" hidden></p>
+      <ul class="page-list" hidden aria-label="Extracted page and line references"></ul>
       <ul class="version-list" hidden></ul>`;
     els.entryList.append(li);
+    state.extractionRows.set(entry.fileName, { entry, li });
     li.querySelector('.download').addEventListener('click', () => downloadOriginal(entry));
     const toggle = li.querySelector('.versions-toggle');
     toggle.addEventListener('click', () => toggleVersions(li, entry, toggle));
+    li.querySelector('.extract-start').addEventListener('click', () => onStartExtraction(entry, li));
+    li.querySelector('.extract-cancel').addEventListener('click', () => onCancelExtraction(entry, li));
+    await refreshExtractionList(entry, li);
   }
-  els.library.hidden = entries.length === 0;
+  if (request === state.libraryRequest) els.library.hidden = entries.length === 0;
+}
+
+// ---- T2 extraction UI ----
+//
+// Every operation is pinned to the exact immutable triple
+// (courseId, fileName, hash) captured when the row was rendered. Only
+// committed checkpoints from listExtractedPages() are ever shown: an
+// in-flight or cancelled run renders nothing until its pages have
+// actually committed. All reference text is written with textContent.
+
+// All immutable version hashes of an entry, de-duplicated, with the
+// active hash first. Used to keep superseded versions citable.
+function uniqueVersionHashes(entry) {
+  const hashes = [];
+  const seen = new Set();
+  const push = (hash) => {
+    if (typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash) && !seen.has(hash)) {
+      seen.add(hash);
+      hashes.push(hash);
+    }
+  };
+  push(entry?.activeHash);
+  if (Array.isArray(entry?.versions)) {
+    for (const hash of entry.versions) push(hash);
+  }
+  return hashes;
+}
+
+function runningHashFor(entry) {
+  const key = state.extractKey;
+  return key?.courseId === entry.courseId && key.fileName === entry.fileName ? key.hash : null;
+}
+
+function renderExtractionControls(entry, li) {
+  const runningHash = runningHashFor(entry);
+  const start = li.querySelector('.extract-start');
+  start.disabled = runningHash !== null;
+  start.textContent = runningHash === entry.activeHash ? 'Extracting\u2026' : 'Extract & index';
+  const cancel = li.querySelector('.extract-cancel');
+  cancel.hidden = runningHash === null;
+  cancel.dataset.hash = runningHash ?? '';
+  cancel.textContent = runningHash && runningHash !== entry.activeHash ? '取消旧版本提取' : 'Cancel extraction';
+}
+
+function isCurrentExtractionRow(entry, li) {
+  return entry.courseId === state.courseId && state.extractionRows.get(entry.fileName)?.li === li;
+}
+
+function setEntryStatus(li, text) {
+  const status = li.querySelector('.extract-status');
+  status.textContent = text ?? '';
+  status.hidden = !text;
+}
+
+async function renderExtractionState(entry, li) {
+  const courseId = entry.courseId;
+  const request = state.libraryRequest;
+  if (courseId !== state.courseId) return;
+  const kind = kindForFileName(entry.fileName);
+  const start = li.querySelector('.extract-start');
+  if (kind === null) {
+    start.disabled = true;
+    start.textContent = 'No extractor for this file type';
+    setEntryStatus(li, null);
+    return;
+  }
+  const hash = entry.activeHash;
+  let extracted;
+  try {
+    extracted = await listExtractedPages(state.backend, courseId, entry.fileName, hash);
+  } catch (error) {
+    if (request !== state.libraryRequest || courseId !== state.courseId) return;
+    setEntryStatus(li, `Could not read extraction state: ${error.message}`);
+    return;
+  }
+  if (request !== state.libraryRequest || courseId !== state.courseId) return;
+  renderExtractionControls(entry, li);
+  const statusParts = [];
+  const { record, pages } = extracted;
+  if (record) {
+    const count = pages.length;
+    const label = record.kind === 'text-line' ? 'line' : 'page';
+    const done = record.status === 'complete';
+    statusParts.push(`${done ? 'complete' : 'in progress'} \u00b7 ${count ?? '?'} ${label}${count === 1 ? '' : 's'} committed \u00b7 ${hash.slice(0, 12)}`);
+  } else if (runningHashFor(entry) !== hash) {
+    statusParts.push('not extracted yet \u00b7 ' + hash.slice(0, 12));
+  }
+  setEntryStatus(li, statusParts.join(' \u00b7 ') || null);
+}
+
+// Committed references of the whole entry, one labelled group per
+// immutable version. The group carries the full 64-hex hash in its
+// dataset; every page row keeps its own immutable ref object. A
+// superseded version keeps its rows after the active pointer moved,
+// because listExtractedPages is keyed by the ref's own hash.
+function renderCommittedPages(li, groups) {
+  const list = li.querySelector('.page-list');
+  list.replaceChildren();
+  const rendered = Array.isArray(groups) ? groups : [];
+  const visible = rendered.filter((g) => g && Array.isArray(g.pages) && g.pages.length > 0);
+  if (visible.length === 0) {
+    list.hidden = true;
+    return;
+  }
+  const activeHash = rendered.find((g) => g?.active)?.hash ?? null;
+  for (const group of visible) {
+    const heading = document.createElement('li');
+    heading.className = 'page-group';
+    heading.dataset.hash = group.hash;
+    heading.dataset.active = String(group.hash === activeHash);
+    const kindLabel = group.pages[0].ref.kind === 'pdf-page' ? 'pages' : 'lines';
+    heading.textContent = `${group.hash === activeHash ? 'active' : 'kept'} ${kindLabel} \u00b7 ${group.hash.slice(0, 12)} \u00b7 ${group.pages.length} committed`;
+    list.append(heading);
+    for (const page of group.pages) {
+      const item = document.createElement('li');
+      item.className = 'page-item';
+      item.dataset.kind = page.ref.kind;
+      item.dataset.number = String(page.ref.number);
+      item.dataset.hash = page.ref.hash;
+      const label = document.createElement('span');
+      label.className = 'page-label';
+      label.textContent = page.ref.kind === 'pdf-page'
+        ? `Page ${page.ref.number}`
+        : `Line ${page.ref.number}`;
+      const text = document.createElement('span');
+      text.className = 'page-text';
+      text.textContent = page.text;
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'secondary page-open';
+      open.textContent = 'Open reference';
+      open.addEventListener('click', () => onOpenReference(page.ref, li));
+      item.append(label);
+      item.append(text);
+      item.append(open);
+      list.append(item);
+    }
+  }
+  list.hidden = false;
+}
+
+async function refreshExtractionList(entry, li) {
+  if (entry.courseId !== state.courseId) return;
+  const request = state.libraryRequest;
+  const groups = [];
+  for (const hash of uniqueVersionHashes(entry)) {
+    let extracted;
+    try {
+      extracted = await listExtractedPages(state.backend, entry.courseId, entry.fileName, hash);
+    } catch (error) {
+      if (request !== state.libraryRequest || entry.courseId !== state.courseId) return;
+      setEntryStatus(li, `Could not read extraction state: ${error.message}`);
+      return;
+    }
+    if (request !== state.libraryRequest || entry.courseId !== state.courseId) return;
+    // Only committed checkpoints are listed; uncommitted pages from an
+    // in-flight or cancelled run are never citable here.
+    if (extracted.pages.length > 0) {
+      groups.push({ hash, active: hash === entry.activeHash, ...extracted });
+    }
+  }
+  renderCommittedPages(li, groups);
+  await renderExtractionState(entry, li);
+}
+
+async function onStartExtraction(entry, li) {
+  if (!isCurrentExtractionRow(entry, li) || !entry.activeHash || state.extractAbort) return;
+  clearError();
+  const { courseId, fileName, activeHash: hash } = entry;
+  state.extractAbort = new AbortController();
+  state.extractKey = { courseId, fileName, hash };
+  renderExtractionControls(entry, li);
+  setEntryStatus(li, `Extracting "${fileName}" @ ${hash.slice(0, 12)}\u2026 committed pages appear below.`);
+  // The settled outcome (cancelled / failed / completed) must survive
+  // the finally-block refresh: renderExtractionState() would otherwise
+  // overwrite it with the generic persisted-state line.
+  let settledStatus = null;
+  try {
+    const result = await extractDocument(state.backend, courseId, fileName, hash, {
+      signal: state.extractAbort.signal,
+    });
+    if (courseId !== state.courseId) return;
+    const count = result.committed;
+    settledStatus = `Extraction ${result.record.status}: ${count} new ${result.kind === 'text-line' ? 'line' : 'page'}${count === 1 ? '' : 's'} committed.`;
+  } catch (error) {
+    if (courseId !== state.courseId) return;
+    if (error && error.name === 'ExtractionCancelled') {
+      const kept = error.committed ?? 0;
+      settledStatus = `Extraction cancelled. ${kept} committed checkpoint${kept === 1 ? '' : 's'} kept; resume continues from the cursor.`;
+    } else {
+      showError(`Extraction failed for "${fileName}": ${error.message}. Original stays downloadable and TXT/MD files remain extractable.`);
+      settledStatus = `Extraction failed: ${error.message}`;
+    }
+  } finally {
+    // The status only settles after extractDocument resolves, and the
+    // backend already awaited loading-task disposal by then.
+    if (state.extractKey?.courseId === courseId && state.extractKey?.fileName === fileName) {
+      state.extractKey = null;
+    }
+    state.extractAbort = null;
+    const current = state.extractionRows.get(fileName);
+    if (courseId === state.courseId && current) {
+      await refreshExtractionList(current.entry, current.li);
+      if (settledStatus !== null && current.entry.activeHash === hash && isCurrentExtractionRow(current.entry, current.li)
+          && !runningHashFor(current.entry)) setEntryStatus(current.li, settledStatus);
+    }
+  }
+}
+
+function onCancelExtraction(entry, li) {
+  if (!state.extractAbort || !isCurrentExtractionRow(entry, li)) return;
+  const targetHash = li.querySelector('.extract-cancel').dataset.hash;
+  if (!targetHash || targetHash !== runningHashFor(entry)) return;
+  state.extractAbort.abort();
+  setEntryStatus(li, 'Cancelling\u2026 waiting for the loader to release.');
+}
+
+async function onOpenReference(ref, li) {
+  if (ref.courseId !== state.courseId) return;
+  clearError();
+  let resolved;
+  try {
+    resolved = await resolveSourceRef(state.backend, ref);
+  } catch (error) {
+    if (ref.courseId === state.courseId) {
+      showError(`Could not open reference: ${error.message}`);
+    }
+    return;
+  }
+  if (ref.courseId !== state.courseId) return;
+  const panel = li.querySelector('.page-list');
+  if (!resolved) {
+    showError(`Reference is no longer committed: ${ref.kind} ${ref.number} of "${ref.fileName}".`);
+    return;
+  }
+  if (resolved.ref.kind !== ref.kind) {
+    showError(`Reference kind mismatch: asked for ${ref.kind}, found ${resolved.ref.kind}.`);
+    return;
+  }
+  const detail = document.createElement('p');
+  detail.className = 'ref-detail';
+  detail.dataset.kind = resolved.ref.kind;
+  detail.dataset.number = String(resolved.ref.number);
+  detail.dataset.hash = resolved.ref.hash;
+  detail.textContent = `${resolved.ref.kind === 'pdf-page' ? 'Page' : 'Line'} ${resolved.ref.number} \u00b7 ${resolved.ref.fileName} @ ${resolved.ref.hash.slice(0, 12)}: ${resolved.text}`;
+  panel.after(detail);
 }
 
 function download(bytes, fileName, hash) {
@@ -157,6 +432,9 @@ async function downloadOriginal({ courseId, fileName }, hash = null) {
   }
 }
 
+// Versions render alongside the extractor so an old version's rows can
+// still be opened after the active version switched: the reference
+// keeps its own immutable hash.
 async function toggleVersions(li, entry, toggle) {
   if (entry.courseId !== state.courseId) return;
   clearError();
@@ -364,13 +642,19 @@ async function init() {
     });
 
   try {
-    state.backend = await createIndexedDBBackend();
+    state.backend = await createIndexedDBBackend({
+      onVersionChange() {
+        state.extractAbort?.abort();
+        els.app.hidden = true;
+        showError('Local storage changed in another tab. Reload this page to continue. Your saved courses are kept.');
+      },
+    });
     await refreshCourses();
     await refreshLibrary();
     await refreshCandidates();
     els.app.hidden = false;
   } catch (error) {
-    showError(`Local storage is unavailable in this browser: ${error.message}`);
+    showError(error.name === 'BlockedError' ? error.message : `Local storage is unavailable in this browser: ${error.message}`);
   }
 }
 

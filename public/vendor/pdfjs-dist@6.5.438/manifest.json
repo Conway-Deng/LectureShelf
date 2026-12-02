@@ -1,0 +1,49 @@
+{
+  "cMapUrl": "/vendor/pdfjs-dist@6.5.438/cmaps/",
+  "module": "/vendor/pdfjs-dist@6.5.438/build/pdf.min.mjs",
+  "name": "pdfjs-dist",
+  "requiredDirectories": {
+    "cmaps": 169,
+    "standard_fonts": 16,
+    "wasm": 15
+  },
+  "requiredFiles": {
+    "LICENSE": {
+      "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+    },
+    "build/pdf.min.mjs": {
+      "sha256": "3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440"
+    },
+    "build/pdf.mjs": {
+      "sha256": "cbabeebf4df66f3fe736f2fa2792d332e019a878b0aa88d5e2be17d439079de4"
+    },
+    "build/pdf.worker.min.mjs": {
+      "sha256": "1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa"
+    },
+    "build/pdf.worker.mjs": {
+      "sha256": "43710009ea26bfbcb615524946e46e3aaf8ad927514f5e465e8ff6d18044ffe9"
+    },
+    "package.json": {
+      "sha256": "bf96384ed16c41f33b30f8d7461c3da61c971c17438b6f81e95a225af794db45"
+    },
+    "standard_fonts/LiberationSans-Regular.ttf": {
+      "sha256": "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f"
+    },
+    "wasm/jbig2.wasm": {
+      "sha256": "466f45c2a61a698152fb5400c27e56ff2ceb73dcb71fde3fc366a502308eaab0"
+    },
+    "wasm/openjpeg.wasm": {
+      "sha256": "7ea4b2b04613370ad4e9c1162da750cc88b4b176eac0d0c164b3caff23fc0a46"
+    },
+    "wasm/qcms_bg.wasm": {
+      "sha256": "663d86126d5f5fcb1c61490f94353e2a8375660b8c5498ab3ebab5a34b08800e"
+    },
+    "wasm/quickjs-eval.wasm": {
+      "sha256": "7bcacc9f22cacf7e9b23866d2a6d1639693d40c7f144e41b7c69ed37ba9cbe8f"
+    }
+  },
+  "standardFontDataUrl": "/vendor/pdfjs-dist@6.5.438/standard_fonts/",
+  "version": "6.5.438",
+  "wasmUrl": "/vendor/pdfjs-dist@6.5.438/wasm/",
+  "worker": "/vendor/pdfjs-dist@6.5.438/build/pdf.worker.min.mjs"
+}
