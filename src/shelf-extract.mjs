@@ -163,24 +163,44 @@ export async function readExtraction(backend, courseId, fileName, hash) {
   return record ?? null;
 }
 
-// Exact-identity page listing: courseId, fileName and hash must all
-// match the stored page record. A string prefix over composite keys can
-// match a foreign record (e.g. hash "a1..." when asking for "a"), so the
-// filter compares the whole triple field by field.
+// Search and SourceRef resolution share this committed snapshot.
 export async function listExtractedPages(backend, courseId, fileName, hash) {
   const txn = backend.transaction(['extractions', 'pages'], {});
   try {
-    const record = await txn.get('extractions', extractionKeyFor(courseId, fileName, hash));
-    const all = await txn.getAll('pages');
-    const pages = (Array.isArray(all) ? all : [])
-      .filter((p) => p && p.ref
-        && p.ref.courseId === courseId
-        && p.ref.fileName === fileName
-        && p.ref.hash === hash
-        && p.ref.number >= 1)
-      .sort((a, b) => a.ref.number - b.ref.number);
+    const key = extractionKeyFor(courseId, fileName, hash);
+    const record = await txn.get('extractions', key);
+    const kind = kindForFileName(fileName);
+    const matchesVersion = (row) => row?.courseId === courseId && row.fileName === fileName && row.hash === hash;
+    if (!kind || !/^[a-f0-9]{64}$/.test(hash) || !matchesVersion(record) || record.key !== key
+        || record.kind !== kind || !Number.isSafeInteger(record.pageCount) || record.pageCount < 0
+        || !Number.isSafeInteger(record.nextPage) || record.nextPage < 1
+        || !(record.status === 'complete' && record.nextPage - 1 === record.pageCount
+          || kind === 'pdf-page' && record.status === 'in-progress' && record.nextPage <= record.pageCount)) {
+      await txn.done;
+      return { record: null, pages: [] };
+    }
+
+    const matchesPage = (page, number) => matchesVersion(page) && matchesVersion(page.ref)
+      && page.key === pageKeyFor(courseId, fileName, hash, number)
+      && page.number === number && page.ref.number === number && page.ref.kind === kind
+      && typeof page.text === 'string' && page.ref.text === page.text;
+    const pages = [];
+    const all = record.nextPage > 1 ? await txn.getAll('pages') : [];
+    const numbers = new Set();
+    for (const page of all) {
+      const number = page?.number;
+      if (Number.isSafeInteger(number) && number >= 1 && number < record.nextPage && matchesPage(page, number)) {
+        numbers.add(number);
+      }
+    }
+    // The stores use out-of-line keys. Verify each matching row also lives
+    // at its canonical storage key before returning it.
+    for (const number of numbers) {
+      const page = await txn.get('pages', pageKeyFor(courseId, fileName, hash, number));
+      if (matchesPage(page, number)) pages.push(page);
+    }
     await txn.done;
-    return { record, pages };
+    return { record, pages: pages.sort((a, b) => a.number - b.number) };
   } catch (error) {
     await txn.abort?.();
     throw error;

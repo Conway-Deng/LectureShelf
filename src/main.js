@@ -24,6 +24,11 @@ import {
   listExtractedPages,
   resolveSourceRef,
 } from './shelf-extract.mjs';
+import {
+  createSearchRequests,
+  enhancedSearch,
+  search as literalSearch,
+} from './shelf-search.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -42,6 +47,13 @@ const els = {
   candidateList: $('candidate-list'),
   library: $('library'),
   entryList: $('entry-list'),
+  searchSection: $('search'),
+  searchForm: $('search-form'),
+  searchQuery: $('search-query'),
+  searchMode: $('search-mode'),
+  searchVersion: $('search-version'),
+  searchResults: $('search-results'),
+  searchStatus: $('search-status'),
 };
 
 const state = {
@@ -61,6 +73,8 @@ const state = {
   // sync on every refreshLibrary so operations are pinned to the exact
   // immutable version shown when the row rendered.
   extractionRows: new Map(),
+  searchCourse: null,
+  searchRequests: createSearchRequests(),
 };
 
 function fmtBytes(n) {
@@ -123,12 +137,15 @@ async function refreshCourses() {
 async function refreshLibrary() {
   const courseId = state.courseId;
   const request = ++state.libraryRequest;
+  invalidateSearch();
+  els.searchSection.hidden = true;
   state.extractionRows.clear();
   els.entryList.replaceChildren();
   els.library.hidden = true;
   if (!courseId) return;
   const entries = await listCourseEntries(state.backend, courseId);
   if (request !== state.libraryRequest || courseId !== state.courseId) return;
+  renderSearchScope(courseId, entries);
   for (const entry of entries) {
     if (request !== state.libraryRequest || courseId !== state.courseId) return;
     const li = document.createElement('li');
@@ -158,6 +175,85 @@ async function refreshLibrary() {
     await refreshExtractionList(entry, li);
   }
   if (request === state.libraryRequest) els.library.hidden = entries.length === 0;
+}
+
+function invalidateSearch(message = '') {
+  state.searchRequests.invalidate();
+  els.searchResults.replaceChildren();
+  els.searchResults.hidden = true;
+  els.searchStatus.textContent = message;
+}
+
+function renderSearchScope(courseId, entries) {
+  const sameCourse = state.searchCourse === courseId;
+  const selected = sameCourse ? els.searchVersion.value : '';
+  if (!sameCourse) els.searchQuery.value = '';
+  state.searchCourse = courseId;
+  els.searchVersion.replaceChildren();
+  const active = document.createElement('option');
+  active.value = '';
+  active.textContent = 'All active versions';
+  els.searchVersion.append(active);
+  for (const entry of entries) {
+    for (const hash of uniqueVersionHashes(entry)) {
+      const opt = document.createElement('option');
+      opt.value = JSON.stringify({ fileName: entry.fileName, hash });
+      opt.textContent = `${entry.fileName} · ${hash.slice(0, 12)} · ${hash === entry.activeHash ? 'active' : 'kept'}`;
+      opt.selected = opt.value === selected;
+      els.searchVersion.append(opt);
+    }
+  }
+  els.searchSection.hidden = false;
+}
+
+function renderSearchResults(rows, isCurrent) {
+  for (const { ref, snippet } of rows) {
+    const item = document.createElement('li');
+    const title = document.createElement('p');
+    title.textContent = `${ref.fileName} · ${ref.kind === 'pdf-page' ? 'Page' : 'Line'} ${ref.number} · ${ref.hash.slice(0, 12)}`;
+    const preview = document.createElement('p');
+    preview.textContent = snippet;
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'secondary';
+    open.textContent = 'Open reference';
+    open.addEventListener('click', () => onOpenReference(ref, preview, isCurrent));
+    const original = document.createElement('button');
+    original.type = 'button';
+    original.className = 'secondary';
+    original.textContent = 'Download original';
+    original.addEventListener('click', () => downloadOriginal(ref, ref.hash, isCurrent));
+    item.append(title, preview, open, original);
+    els.searchResults.append(item);
+  }
+  els.searchResults.hidden = rows.length === 0;
+  els.searchStatus.textContent = rows.length === 0
+    ? 'No matches in committed text. Extract course materials to add searchable text.'
+    : `${rows.length} match${rows.length === 1 ? '' : 'es'}`;
+}
+
+async function onSearchSubmit(event) {
+  event.preventDefault();
+  const { courseId } = state;
+  const query = els.searchQuery.value;
+  if (!courseId || !query.trim()) return;
+  invalidateSearch('Searching committed text…');
+  const isCurrent = state.searchRequests.start();
+  const duringExtraction = state.extractKey?.courseId === courseId;
+  const search = els.searchMode.value === 'literal' || duringExtraction ? literalSearch : enhancedSearch;
+  try {
+    const version = els.searchVersion.value;
+    const route = version ? { pinned: [JSON.parse(version)] } : 'active';
+    const rows = await search(state.backend, courseId, query, { route });
+    if (isCurrent()) {
+      renderSearchResults(rows, isCurrent);
+      if (duringExtraction && els.searchMode.value !== 'literal') {
+        els.searchStatus.textContent += ' Using literal search while extraction runs.';
+      }
+    }
+  } catch (error) {
+    if (isCurrent()) els.searchStatus.textContent = `Search failed: ${error.message}`;
+  }
 }
 
 // ---- T2 extraction UI ----
@@ -289,7 +385,7 @@ function renderCommittedPages(li, groups) {
       open.type = 'button';
       open.className = 'secondary page-open';
       open.textContent = 'Open reference';
-      open.addEventListener('click', () => onOpenReference(page.ref, li));
+      open.addEventListener('click', () => onOpenReference(page.ref, list));
       item.append(label);
       item.append(text);
       item.append(open);
@@ -329,6 +425,7 @@ async function onStartExtraction(entry, li) {
   const { courseId, fileName, activeHash: hash } = entry;
   state.extractAbort = new AbortController();
   state.extractKey = { courseId, fileName, hash };
+  invalidateSearch();
   renderExtractionControls(entry, li);
   setEntryStatus(li, `Extracting "${fileName}" @ ${hash.slice(0, 12)}\u2026 committed pages appear below.`);
   // The settled outcome (cancelled / failed / completed) must survive
@@ -358,6 +455,7 @@ async function onStartExtraction(entry, li) {
       state.extractKey = null;
     }
     state.extractAbort = null;
+    if (courseId === state.courseId) invalidateSearch();
     const current = state.extractionRows.get(fileName);
     if (courseId === state.courseId && current) {
       await refreshExtractionList(current.entry, current.li);
@@ -375,20 +473,19 @@ function onCancelExtraction(entry, li) {
   setEntryStatus(li, 'Cancelling\u2026 waiting for the loader to release.');
 }
 
-async function onOpenReference(ref, li) {
-  if (ref.courseId !== state.courseId) return;
+async function onOpenReference(ref, anchor, isCurrent = () => true) {
+  if (!isCurrent() || ref.courseId !== state.courseId) return;
   clearError();
   let resolved;
   try {
     resolved = await resolveSourceRef(state.backend, ref);
   } catch (error) {
-    if (ref.courseId === state.courseId) {
+    if (isCurrent() && ref.courseId === state.courseId) {
       showError(`Could not open reference: ${error.message}`);
     }
     return;
   }
-  if (ref.courseId !== state.courseId) return;
-  const panel = li.querySelector('.page-list');
+  if (!isCurrent() || ref.courseId !== state.courseId) return;
   if (!resolved) {
     showError(`Reference is no longer committed: ${ref.kind} ${ref.number} of "${ref.fileName}".`);
     return;
@@ -403,7 +500,7 @@ async function onOpenReference(ref, li) {
   detail.dataset.number = String(resolved.ref.number);
   detail.dataset.hash = resolved.ref.hash;
   detail.textContent = `${resolved.ref.kind === 'pdf-page' ? 'Page' : 'Line'} ${resolved.ref.number} \u00b7 ${resolved.ref.fileName} @ ${resolved.ref.hash.slice(0, 12)}: ${resolved.text}`;
-  panel.after(detail);
+  anchor.after(detail);
 }
 
 function download(bytes, fileName, hash) {
@@ -419,16 +516,16 @@ function download(bytes, fileName, hash) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function downloadOriginal({ courseId, fileName }, hash = null) {
-  if (courseId !== state.courseId) return;
+async function downloadOriginal({ courseId, fileName }, hash = null, isCurrent = () => true) {
+  if (!isCurrent() || courseId !== state.courseId) return;
   clearError();
   try {
     const bytes = hash
       ? await getVersionBytes(state.backend, courseId, fileName, hash)
       : await getActiveBytes(state.backend, courseId, fileName);
-    if (courseId === state.courseId) download(bytes, fileName, hash);
+    if (isCurrent() && courseId === state.courseId) download(bytes, fileName, hash);
   } catch (error) {
-    if (courseId === state.courseId) showError(`Could not retrieve original: ${error.message}`);
+    if (isCurrent() && courseId === state.courseId) showError(`Could not retrieve original: ${error.message}`);
   }
 }
 
@@ -504,6 +601,7 @@ function setStatus(text) {
 async function onConfirmImport() {
   if (!state.courseId || state.pending.length === 0 || state.importAbort) return;
   clearError();
+  invalidateSearch();
   const selectionId = state.selectionId;
   els.importConfirm.disabled = true;
   els.importCancel.hidden = false;
@@ -526,6 +624,7 @@ async function onConfirmImport() {
     await refreshLibrary();
     await refreshCandidates();
   } catch (error) {
+    invalidateSearch();
     setStatus('');
     if (error && error.name === 'ImportCancelled') {
       setStatus('Import cancelled. Nothing was written.');
@@ -587,6 +686,7 @@ async function onCandidateDecision({ courseId, fileName, hash }, activate) {
   try {
     await applyCandidate(state.backend, courseId, fileName, hash, { keepCurrent: !activate });
     if (courseId !== state.courseId) return;
+    if (activate) invalidateSearch();
     setStatus(activate
       ? `Active version for "${fileName}" is now ${hash.slice(0, 12)}. Old versions stay retrievable.`
       : `Kept current active version for "${fileName}". The candidate stays retrievable under Versions.`);
@@ -645,6 +745,7 @@ async function init() {
     state.backend = await createIndexedDBBackend({
       onVersionChange() {
         state.extractAbort?.abort();
+        invalidateSearch();
         els.app.hidden = true;
         showError('Local storage changed in another tab. Reload this page to continue. Your saved courses are kept.');
       },
@@ -660,6 +761,10 @@ async function init() {
 
 els.courseForm.addEventListener('submit', onCourseSubmit);
 els.courseSelect.addEventListener('change', onCourseSelectChange);
+els.searchForm.addEventListener('submit', onSearchSubmit);
+els.searchQuery.addEventListener('input', () => invalidateSearch());
+els.searchVersion.addEventListener('change', () => invalidateSearch());
+els.searchMode.addEventListener('change', () => invalidateSearch());
 els.fileInput.addEventListener('change', onFileChange);
 els.importConfirm.addEventListener('click', onConfirmImport);
 els.importCancel.addEventListener('click', onCancelImport);

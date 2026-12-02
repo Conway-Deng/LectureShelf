@@ -46,6 +46,32 @@
         <ul id="candidate-list" class="candidate-list"></ul>
       </section>
 
+      <section id="search" class="search card" hidden>
+        <h2>Search course materials</h2>
+        <form id="search-form" class="search-form">
+          <label>
+            <span>Query</span>
+            <input id="search-query" name="q" type="text" maxlength="255" required autocomplete="off" placeholder="e.g. neural network">
+          </label>
+          <div class="search-controls">
+            <label>
+              <span>Mode</span>
+              <select id="search-mode" aria-label="Search mode">
+                <option value="enhanced" selected>Enhanced (default)</option>
+                <option value="literal">Literal 12h (exact substring)</option>
+              </select>
+            </label>
+            <label>
+              <span>Version scope</span>
+              <select id="search-version" aria-label="Search version scope"></select>
+            </label>
+          </div>
+          <button type="submit" class="primary">Search</button>
+        </form>
+        <p id="search-status" class="status" role="status"></p>
+        <ul id="search-results" class="search-results" hidden></ul>
+      </section>
+
       <section id="library" class="library card" hidden>
         <h2>Course materials</h2>
         <ul id="entry-list" class="entry-list"></ul>

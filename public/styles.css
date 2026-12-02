@@ -79,7 +79,7 @@ input[type="text"], select {
   width: 100%;
   max-width: 24rem;
 }
-.course-form {
+.course-form, .search-form {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -88,6 +88,18 @@ input[type="text"], select {
 .course-select-label {
   display: block;
 }
+.search-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+.search-controls label { min-width: 0; }
+.search-results {
+  padding-inline-start: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.search-results p { margin: 0.4rem 0; }
+.search-results button { margin: 0 0.4rem 0.4rem 0; }
 button {
   font: inherit;
   padding: 0.45rem 0.9rem;
