@@ -64,7 +64,7 @@ export async function appendAttempt(backend, courseId, { id, ref, prompt, answer
   if (!source || !source.text.trim()) throw new Error('The original passage is unavailable.');
 
   const key = JSON.stringify([courseId, id]);
-  const record = { id, courseId, ref: source.ref, prompt, answer: answer.trim(), createdAt: nowStamp() };
+  const record = { id, courseId, ref: source.ref, prompt, answer, createdAt: nowStamp() };
   const txn = backend.transaction(['courses', 'attempts']);
   try {
     const course = await txn.get('courses', courseId);

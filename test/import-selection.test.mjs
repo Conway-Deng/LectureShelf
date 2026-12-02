@@ -982,3 +982,51 @@ test('a new local course can import, search, study and restore append-only answe
   await oldDownload.click();
   assert.deepEqual(new Uint8Array(await second.downloads[0].blob.arrayBuffer()), original);
 });
+
+test('saving A directly after extracting B preserves the answer and its original reference', async (t) => {
+  const backend = await createBackend();
+  const event = { preventDefault() {} };
+  const { get } = await openApp(t, backend);
+  get('course-name').value = 'A3 Study course';
+  await get('course-form').handlers.submit(event);
+  const courseId = get('course-select').value;
+  const aName = 'a-notes.md';
+  const bName = 'b-notes.md';
+  const passage = 'A original target line';
+  const aBytes = bytesOf(`# A original heading\n${passage}`);
+  const bBytes = bytesOf('# B original heading\nB original target line');
+  const input = get('file-input');
+  input.files = [[aName, aBytes], [bName, bBytes]].map(([name, bytes]) => ({
+    name, arrayBuffer: async () => bytes.buffer,
+  }));
+  await input.handlers.change();
+  await get('import-confirm').handlers.click();
+
+  const extract = (name) => rowFor(get('entry-list'), name).querySelector('.extract-start').click();
+  const studyFile = (name) => get('study-outline').children.find((file) => file.children[0].textContent === name);
+  const aStep = () => studyFile(aName).children[1].children[0];
+  await extract(aName);
+  const [originalLocation, openOriginal, , originalForm] = aStep().children;
+  await openOriginal.click();
+  const { hash } = originalLocation.children[0].dataset;
+  const response = '  Answer pinned to A original\nSecond line.  ';
+  originalForm.children[0].children[1].value = response;
+  assert.equal(studyFile(bName), undefined);
+
+  await extract(bName);
+  assert.ok(studyFile(bName), 'the extracted B exercise appears in the study plan');
+  const form = aStep().children.at(-1);
+  assert.notEqual(form, originalForm);
+  const history = get('study-history');
+  const before = history.children.length;
+  await form.handlers.submit(event);
+
+  assert.equal(history.children.length, before + 1);
+  const [location, , , savedAnswer, openSaved] = history.children[0].children;
+  assert.equal(savedAnswer.textContent, response);
+  const [saved] = await studyModule.listAttempts(backend, courseId);
+  assert.equal(saved.answer, response);
+  assert.partialDeepStrictEqual(saved.ref, { courseId, fileName: aName, hash, kind: 'text-line', number: 2 });
+  await openSaved.click();
+  assert.ok(location.children[0].textContent.endsWith(passage));
+});
