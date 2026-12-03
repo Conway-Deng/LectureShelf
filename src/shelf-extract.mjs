@@ -73,7 +73,7 @@ export function sourceRefFor(courseId, fileName, hash, kind, number, text) {
 export function kindForFileName(fileName) {
   const name = String(fileName ?? '').toLowerCase();
   if (name.endsWith('.pdf')) return 'pdf-page';
-  if (name.endsWith('.txt') || name.endsWith('.md')) return 'text-line';
+  if (name.endsWith('.txt') || name.endsWith('.md') || name.endsWith('.markdown')) return 'text-line';
   return null;
 }
 

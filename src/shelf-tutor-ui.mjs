@@ -1,7 +1,6 @@
 import { previewTutor, sendTutor, tutorLocalPreviewAvailable, tutorSourcesAreCurrent } from './shelf-tutor.mjs';
-import { studyLocation } from './shelf-study.mjs';
 
-export function setupTutor({ getScope, appendReferenceActions }) {
+export function setupTutor({ getScope, appendReferenceActions, locationText, renderMockChapters, t }) {
   const get = (id) => document.getElementById(`tutor-${id}`);
   const panel = get('panel');
   const previewForm = get('preview-form');
@@ -32,7 +31,24 @@ export function setupTutor({ getScope, appendReferenceActions }) {
     question.value = '';
     status.textContent = '';
     for (const output of Object.values(outputs)) output.replaceChildren();
+    renderMockChapters(null);
     panel.hidden = !courseId;
+    panel.open = !globalThis.matchMedia?.('(max-width: 70rem)').matches;
+  }
+
+  function changeContext() {
+    generation++;
+    pending?.abort();
+    pending = null;
+    clearPreview();
+    status.textContent = '';
+    outputs.tutor_answer.replaceChildren();
+  }
+
+  function focusQuestion() {
+    panel.open = true;
+    const target = previewForm.hidden ? panel.querySelector('summary') : question;
+    target?.focus?.();
   }
 
   function add(parent, tag, text) {
@@ -46,7 +62,7 @@ export function setupTutor({ getScope, appendReferenceActions }) {
     for (const { sourceId, quote } of citations) {
       const ref = snapshot.refs.get(sourceId);
       if (!ref) continue;
-      const item = add(parent, 'p', `${ref.fileName} · ${studyLocation(ref)} — ${quote}`);
+      const item = add(parent, 'p', `${ref.fileName} · ${locationText(ref)} — ${quote}`);
       appendReferenceActions(item, ref, item, isCurrent);
     }
   }
@@ -54,11 +70,13 @@ export function setupTutor({ getScope, appendReferenceActions }) {
   function render(result, snapshot, isCurrent) {
     const output = outputs[snapshot.operation];
     output.replaceChildren();
-    add(output, 'h3', snapshot.operation === 'course_outline' ? 'Course outline' : 'Tutor answer');
+    add(output, 'h3', t(snapshot.operation === 'course_outline' ? 'Course outline' : 'Tutor preview'));
     if (snapshot.question) add(output, 'p', snapshot.question);
-    if (result?.status === 'complete') add(output, 'p', 'Synthetic mock · Evidence available');
-    if (result?.status === 'incomplete') add(output, 'p', 'Synthetic mock · Evidence incomplete');
+    if (result?.status === 'complete') add(output, 'p', t('Synthetic mock · Evidence available'));
+    if (result?.status === 'incomplete') add(output, 'p', t('Synthetic mock · Evidence incomplete'));
+    if (snapshot.operation === 'course_outline') renderMockChapters(result?.outline, snapshot);
     if (result?.outline) {
+      add(output, 'p', t('The outline uses a sample of the indexed material.'));
       for (const { title, concepts, citations } of result.outline) {
         add(output, 'h4', title);
         add(output, 'p', concepts.join(' · '));
@@ -70,55 +88,51 @@ export function setupTutor({ getScope, appendReferenceActions }) {
       references(output, result.answer.citations, snapshot, isCurrent);
     }
     if (!result || result.status !== 'complete') {
-      if (result?.status !== 'incomplete') add(output, 'p', 'Mock unavailable.');
+      if (result?.status !== 'incomplete') add(output, 'p', t('Mock unavailable.'));
       if (!result?.outline && !result?.answer) {
         references(output, snapshot.sources.map(({ id, excerpt }) => ({ sourceId: id, quote: excerpt })), snapshot, isCurrent);
       }
-      const link = add(output, 'a', 'Open the local study plan');
+      const link = add(output, 'a', t('Open the local study plan'));
       link.href = '#study';
     }
   }
 
-  question.addEventListener('input', () => {
-    if (pending) return;
-    generation++;
-    clearPreview();
-    status.textContent = '';
-  });
+  question.addEventListener('input', changeContext);
 
   previewForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const { backend, courseId, extracting } = getScope();
+    const { backend, courseId, extracting, language, selectedRef } = getScope();
     if (!courseId || pending) return;
     const operation = event.submitter?.value ?? 'tutor_answer';
     const goal = question.value.trim();
     const ticket = ++generation;
     clearPreview();
     if (extracting || (operation === 'tutor_answer' && !goal)) {
-      status.textContent = extracting ? 'Wait for extraction to finish.' : 'Enter a question to preview a Tutor answer.';
+      status.textContent = t(extracting ? 'Wait for extraction to finish.' : 'Enter a question to preview a Tutor answer.');
       return;
     }
-    status.textContent = 'Finding local evidence…';
+    status.textContent = t('Finding local evidence…');
     try {
-      const snapshot = await previewTutor(backend, courseId, operation, goal);
+      const snapshot = await previewTutor(backend, courseId, operation, goal, { language, selectedRef });
       if (ticket !== generation || getScope().courseId !== courseId) return;
       preview = snapshot;
       if (snapshot.question) add(excerpts, 'p', snapshot.question);
       for (const { id, excerpt } of snapshot.sources) {
         const ref = snapshot.refs.get(id);
-        add(excerpts, 'p', `${ref.fileName} · ${studyLocation(ref)} — ${excerpt}`);
+        add(excerpts, 'p', `${ref.fileName} · ${locationText(ref)} — ${excerpt}`);
       }
-      status.textContent = snapshot.sources.length ? 'Review the excerpts before sending.' : 'No matching local excerpts were found.';
+      status.textContent = t(snapshot.sources.length ? 'Review the excerpts before sending.' : 'No matching local excerpts were found.');
       sendForm.hidden = false;
     } catch {
-      if (ticket === generation) status.textContent = 'Could not read local evidence. Use the local study plan.';
+      if (ticket === generation) status.textContent = t('Could not read local evidence. Use the local study plan.');
     }
   });
 
   sendForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const { backend, courseId, extracting } = getScope();
-    if (!preview || preview.courseId !== courseId || !invite.value || !consent.checked || pending || extracting) return;
+    if (!preview || preview.courseId !== courseId || preview.language !== getScope().language
+        || !invite.value || !consent.checked || pending || extracting) return;
     const snapshot = preview;
     const code = invite.value;
     const ticket = generation;
@@ -126,31 +140,35 @@ export function setupTutor({ getScope, appendReferenceActions }) {
     pending = controller;
     clearPreview();
     const isCurrent = () => ticket === generation && getScope().courseId === courseId;
-    status.textContent = 'Running the local mock…';
+    const loading = t('Running the local mock…');
+    status.textContent = loading;
+    let usableSources = false;
     try {
       if (!await tutorSourcesAreCurrent(backend, snapshot) || !isCurrent()) {
-        if (isCurrent()) status.textContent = 'Course evidence changed. Preview the current sources again.';
+        if (isCurrent()) status.textContent = t('Course evidence changed. Preview the current sources again.');
         return;
       }
-      const result = await sendTutor(snapshot, code, controller.signal);
+      const result = await sendTutor(snapshot, code, controller.signal).catch(() => null);
       if (!isCurrent()) return;
       if (!await tutorSourcesAreCurrent(backend, snapshot)) {
-        if (isCurrent()) status.textContent = 'Course evidence changed. Preview the current sources again.';
+        if (isCurrent()) status.textContent = t('Course evidence changed. Preview the current sources again.');
         return;
       }
+      usableSources = true;
       if (isCurrent()) render(result, snapshot, () => getScope().courseId === courseId);
     } catch {
-      if (isCurrent()) render(null, snapshot, isCurrent);
+      if (isCurrent()) render(null, usableSources ? snapshot : { ...snapshot, sources: [] }, isCurrent);
     } finally {
       if (pending === controller) {
         pending = null;
-        if (status.textContent === 'Running the local mock…') status.textContent = '';
+        if (status.textContent === loading) status.textContent = '';
       }
     }
   });
 
   const isLoopback = tutorLocalPreviewAvailable();
   previewForm.hidden = !isLoopback;
+  get('mock-label').hidden = !isLoopback;
   get('static-fallback').hidden = isLoopback;
-  return reset;
+  return { reset, changeContext, focusQuestion };
 }

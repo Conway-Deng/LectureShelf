@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test, { mock } from 'node:test';
-import { parseTutorRequest, parseTutorResult, REQUEST_WINDOW_MS } from '../src/shelf-tutor-contract.mjs';
+import { parseTutorRequest, parseTutorResult, REQUEST_WINDOW_MS, tutorEvidenceAnswer } from '../src/shelf-tutor-contract.mjs';
 import { previewTutor, tutorSourcesAreCurrent } from '../src/shelf-tutor.mjs';
 import { applyCandidate, ensureCourse, getVersionBytes, importFiles } from '../src/shelf-import.mjs';
 import { extractDocument } from '../src/shelf-extract.mjs';
@@ -107,7 +107,7 @@ test('two English mock operations share the fixed non-streaming Chat Completions
     const result = await response.json();
     assert.ok(parseTutorResult(result, input));
     assert.equal(result.mode, 'synthetic_mock');
-    assert.equal(result.status, 'complete');
+    assert.equal(result.status, operation === 'course_outline' ? 'complete' : 'incomplete');
     assert.equal(result.operation, operation);
     const content = result.outline?.[0] ?? result.answer;
     assert.equal(content.citations[0].sourceId, 's1');
@@ -127,7 +127,7 @@ test('two English mock operations share the fixed non-streaming Chat Completions
     assert.equal(wire.model, ILMU_MODEL);
     assert.equal(wire.stream, false);
     assert.equal(wire.max_tokens, 480);
-    assert.deepEqual(wire.response_format, { type: 'json_object' });
+    assert.equal(Object.hasOwn(wire, 'response_format'), false);
     assert.ok(!request.body.includes(invite));
     assert.ok(!request.body.includes(versionHash));
   }
@@ -158,7 +158,7 @@ test('the adapter sends mock authorization and the fixture rejects missing or wr
     assert.equal(upstreamStatus, mode === 'valid' ? 200 : 401);
     if (mode === 'valid') {
       assert.equal(response.status, 200);
-      assert.equal((await response.json()).status, 'complete');
+      assert.equal((await response.json()).status, 'incomplete');
       assert.equal(rows()[0].state, 'complete');
       assert.equal(rows()[0].tokens, 192);
     } else {
@@ -187,6 +187,181 @@ test('missing evidence returns the operation-specific incomplete result', async 
     assert.equal(operation === 'course_outline' ? result.outline : result.answer, null);
     assert.ok(parseTutorResult(result, input));
   }
+  const unrelated = payload();
+  unrelated.question = 'When was the Byzantine Empire founded?';
+  const result = await (await send(unrelated)).json();
+  assert.equal(result.status, 'incomplete');
+  assert.equal(result.answer, null);
+});
+
+test('an answer requires evidence for the requested fact about a mutex', async (t) => {
+  const baseExcerpt = 'A mutex protects a critical section.';
+  for (const [question, hasPassage, excerpt = baseExcerpt] of [
+    ['How many bytes is a mutex?', false],
+    ['What size is a mutex?', false],
+    ['What does the server encrypt?', false, 'The client encrypts traffic to the server.'],
+    ['What does the server encrypt?', true, 'The server encrypts traffic.'],
+    ['What does the server sign?', false, 'The client signs traffic to the server.'],
+    ['What does a mutex protect?', false, 'Unverified report: a mutex protects a critical section.'],
+    ['What does a mutex protect?', false, 'This is unconfirmed. A mutex protects a critical section.'],
+    ['What does a mutex protect?', true],
+    ['What protects a critical section?', true],
+    ['Why does a mutex protect a critical section?', false],
+    ['What protects a mutex?', false],
+    ['What does a critical section protect?', false],
+    ['What does a critical section protect？', false],
+    ['What can a critical section protect?', false],
+    ['What can a mutex protect?', true],
+    ['What can a critical section protect from?', false, 'A mutex protects a critical section from concurrent access.'],
+    ['What can a critical section protect from?', false, 'A mutex near a critical section protects a queue from concurrent access.'],
+    ['What protects a critical section?', false, 'A mutex protects the scheduler near a critical section.'],
+    ['What protects a critical section?', true, 'A mutex protects a critical section from concurrent access.'],
+    ['Why does a mutex protect a critical section?', false, 'A mutex protects a critical section, and the lab closes because the building is empty.'],
+    ['What can a mutex protect from?', true, 'A mutex protects a critical section from concurrent access.'],
+    ['What does a mutex protect?', false, 'A mutex does not protect a critical section.'],
+    ['What does a mutex protect?', false, 'A mutex never protects a critical section.'],
+  ]) {
+    const input = payload();
+    input.question = question;
+    input.sources[0].excerpt = excerpt;
+    const { send } = harness(t);
+    const response = await send(input);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.status, 'incomplete', question);
+    assert.deepEqual(result.answer?.citations ?? null, hasPassage ? [{ sourceId: 's1', quote: excerpt }] : null);
+    assert.ok(parseTutorResult(result, input));
+    {
+      const forged = { ...result, status: 'complete', answer: {
+        text: tutorEvidenceAnswer(input.language, excerpt), citations: [{ sourceId: 's1', quote: excerpt }],
+      } };
+      assert.equal(parseTutorResult(forged, input), null, question);
+    }
+  }
+});
+
+test('synthetic previews cannot certify an answer even when an exact course quote is available', async (t) => {
+  for (const [language, question, excerpt] of [
+    ['en', 'What protects a critical section?', 'A mutex fails to protect a critical section.'],
+    ['ms', 'Apakah yang melindungi seksyen kritikal?', 'Muteks gagal melindungi seksyen kritikal.'],
+    ['zh', '什么保护临界区？', '互斥锁未能保护临界区。'],
+    ['en', 'What is a mutex?', 'A mutex appears in the appendix.'],
+    ['en', 'What protects a critical section?', 'A mutex protects a critical section.'],
+  ]) {
+    const { send } = harness(t);
+    const input = { ...payload(), language, question };
+    input.sources[0].excerpt = excerpt;
+    const response = await send(input);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.status, 'incomplete', question);
+    assert.ok(parseTutorResult(result, input));
+    const answer = {
+      text: tutorEvidenceAnswer(language, excerpt),
+      citations: [{ sourceId: 's1', quote: excerpt }],
+    };
+    assert.equal(parseTutorResult({ ...result, status: 'complete', answer }, input), null);
+  }
+});
+
+test('the shared verifier rejects a literal substring that drops a negation', async (t) => {
+  const { send } = harness(t);
+  const input = payload();
+  const clip = 'a mutex protects a critical section.';
+  const excerpt = `It is false that ${clip}`;
+  input.question = 'What does a mutex protect?';
+  input.sources[0].excerpt = excerpt;
+  const result = await (await send(input)).json();
+  assert.equal(result.status, 'incomplete');
+  assert.equal(result.answer, null);
+  assert.ok(parseTutorResult(result, input));
+  for (const quote of [excerpt, clip]) {
+    const claimed = { ...result, status: 'complete', answer: {
+      text: tutorEvidenceAnswer(input.language, quote), citations: [{ sourceId: 's1', quote }],
+    } };
+    assert.equal(parseTutorResult(claimed, input), null);
+  }
+});
+
+test('negative or reversed Malay and Chinese sources do not support a complete answer', async (t) => {
+  for (const [language, question, excerpt, hasPassage] of [
+    ['ms', 'Muteks melindungi apa?', 'Muteks melindungi seksyen kritikal.', true],
+    ['ms', 'Pelayan menyulitkan apa?', 'Pelanggan menyulitkan trafik kepada pelayan.', false],
+    ['ms', 'Apakah yang diproses oleh pelayan?', 'Pelanggan memproses trafik pelayan.', false],
+    ['zh', '服务器加密什么？', '客户端加密前往服务器的流量。', false],
+    ['zh', '服务器加密什么？', '服务器加密流量。', true],
+    ['zh', '服务器签署什么？', '客户端签署服务器的请求。', false],
+    ['ms', 'Apakah yang melindungi muteks?', 'Muteks melindungi seksyen kritikal.', false],
+    ['ms', 'Apakah latihan ingatan?', 'Latihan ingatan tidak menguatkan hafalan.', false],
+    ['zh', '互斥锁保护什么？', '互斥锁保护临界区。', true],
+    ['zh', '什么保护互斥锁？', '互斥锁保护临界区。', false],
+    ['zh', '检索练习如何巩固记忆？', '检索练习不能巩固记忆。', false],
+  ]) {
+    const { send } = harness(t);
+    const input = { ...payload(), language, question };
+    input.sources[0].excerpt = excerpt;
+    const response = await send(input);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.status, 'incomplete', question);
+    assert.ok(parseTutorResult(result, input));
+    {
+      const claimed = { ...result, status: 'complete', answer: {
+        text: tutorEvidenceAnswer(language, excerpt), citations: [{ sourceId: 's1', quote: excerpt }],
+      } };
+      assert.equal(parseTutorResult(claimed, input), null, question);
+    }
+  }
+});
+
+test('Malay and Chinese Flash fixtures keep original evidence with localized responses', async (t) => {
+  const { calls, send } = harness(t);
+  for (const [language, name, excerpt, question, prefix] of [
+    ['ms', 'Bahasa Melayu', 'Latihan ingatan menguatkan hafalan.', 'Apakah latihan ingatan?', /^Petikan kursus berkaitan/],
+    ['zh', 'Chinese', '检索练习能巩固记忆。', '检索练习如何巩固记忆？', /^相关课程原文/],
+  ]) {
+    for (const operation of ['course_outline', 'tutor_answer']) {
+      const input = payload(operation);
+      input.language = language;
+      input.sources[0].excerpt = excerpt;
+      if (operation === 'tutor_answer') input.question = question;
+      const response = await send(input);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.status, operation === 'course_outline' ? 'complete' : 'incomplete');
+      assert.ok(parseTutorResult(result, input));
+      const content = result.answer ?? result.outline[0];
+      assert.equal(content.citations[0].quote, excerpt);
+      if (result.answer) assert.match(result.answer.text, prefix);
+      else assert.equal(content.title, excerpt);
+      const wire = JSON.parse(calls.at(-1).request.body);
+      assert.equal(wire.model, ILMU_MODEL);
+      assert.ok(wire.messages[0].content.includes(name));
+    }
+  }
+});
+
+test('a former model envelope and an invented answer with a genuine citation are rejected', async (t) => {
+  for (const change of [
+    (wire) => { wire.model = 'retired-model-fixture'; },
+    (wire) => {
+      const message = wire.choices[0].message;
+      const result = JSON.parse(message.content);
+      result.answer.text = 'The correct answer is always true.';
+      message.content = JSON.stringify(result);
+    },
+  ]) {
+    const { send } = harness(t, {
+      async transport(url, request, scenario) {
+        const wire = await (await syntheticChatCompletion(url, request, scenario)).json();
+        change(wire);
+        return Response.json(wire);
+      },
+    });
+    const response = await send(payload());
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).reason, 'invalid_response');
+  }
 });
 
 test('rejects external, uninvited, unconsented and malformed requests before reserving quota', async (t) => {
@@ -207,7 +382,7 @@ test('rejects external, uninvited, unconsented and malformed requests before res
     (input) => { input.sources[0].excerpt = 'x'.repeat(401); },
     (input) => { input.sources.push(input.sources[0]); },
     (input) => { input.question = 42; },
-    (input) => { input.language = 'ms'; },
+    (input) => { input.language = 'fr'; },
     (input) => { input.issuedAt -= REQUEST_WINDOW_MS + 1; },
     (input) => { input.sources[0].id = 's9'; },
   ]) {
@@ -364,6 +539,10 @@ test('the shared verifier rejects wrong language, extra fields and invented quot
     mutate(copy);
     assert.equal(parseTutorResult(copy, input), null);
   }
+  const outlineInput = payload('course_outline');
+  const outline = await (await send(outlineInput)).json();
+  outline.outline[0].concepts = ['Made up concept'];
+  assert.equal(parseTutorResult(outline, outlineInput), null);
 });
 
 test('local previews use only active-course originals and become stale after the active version changes', async () => {
@@ -383,10 +562,58 @@ test('local previews use only active-course originals and become stale after the
   assert.equal(answer.sources[0].excerpt, 'Retrieval practice works.');
   assert.ok([...outline.refs.values()].every((ref) => ref.courseId === firstCourse));
   assert.equal(await tutorSourcesAreCurrent(backend, answer), true);
-  const ref = answer.refs.get('s1');
+  const [source] = answer.sources;
+  const ref = answer.refs.get(source.id);
+  assert.equal(outline.sources[0].id, source.id);
   const { candidates } = await importFiles(backend, firstCourse, [{ name: 'notes.txt', bytes: other }]);
   await applyCandidate(backend, firstCourse, 'notes.txt', candidates[0].hash);
   assert.equal(await tutorSourcesAreCurrent(backend, outline), false);
   assert.equal(await tutorSourcesAreCurrent(backend, answer), false);
   assert.deepEqual(await getVersionBytes(backend, firstCourse, ref.fileName, ref.hash), original);
+});
+
+test('course-level Chinese questions keep their wording and find the same source with a fullwidth question mark', async (t) => {
+  const { send } = harness(t);
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Concurrency');
+  const name = 'notes.txt';
+  const excerpt = '互斥锁保护临界区。';
+  const { imported } = await importFiles(backend, courseId, [{ name, bytes: new TextEncoder().encode(excerpt) }]);
+  await extractDocument(backend, courseId, name, imported[0].hash);
+
+  const question = '互斥锁保护什么';
+  const previews = [];
+  for (const wording of [question, `${question}？`]) {
+    const preview = await previewTutor(backend, courseId, 'tutor_answer', wording, { language: 'zh' });
+    assert.equal(preview.question, wording);
+    assert.equal(preview.sources.length, 1, wording);
+    assert.equal(preview.sources[0].excerpt, excerpt);
+    previews.push(preview);
+  }
+  assert.deepEqual(previews[1].sources, previews[0].sources);
+  for (const { question, sources } of previews) {
+    const input = { ...payload(), courseId, language: 'zh', question, sources,
+      consent: { accepted: true, courseId, sourceIds: sources.map(({ id }) => id) } };
+    const result = await (await send(input)).json();
+    assert.equal(result.status, 'incomplete');
+    assert.deepEqual(result.answer.citations, [{ sourceId: sources[0].id, quote: excerpt }]);
+  }
+});
+
+test('representative outline sources span files and Tutor prioritizes a selected course passage', async () => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Course with multiple materials');
+  for (const [name, text] of [
+    ['one.md', '# First material\nA retrieval technique\nAnother retrieval technique'],
+    ['two.markdown', '# Second material\nA different retrieval technique'],
+  ]) {
+    const { imported } = await importFiles(backend, courseId, [{ name, bytes: new TextEncoder().encode(text) }]);
+    await extractDocument(backend, courseId, name, imported[0].hash);
+  }
+  const outline = await previewTutor(backend, courseId, 'course_outline');
+  assert.deepEqual(outline.sources.slice(0, 2).map(({ id }) => outline.refs.get(id).fileName), ['one.md', 'two.markdown']);
+  const selectedRef = [...outline.refs.values()].find(({ fileName, number }) => fileName === 'one.md' && number === 2);
+  const answer = await previewTutor(backend, courseId, 'tutor_answer', 'Explain retrieval technique', { selectedRef });
+  assert.deepEqual(answer.refs.get(answer.sources[0].id), selectedRef);
+  assert.equal(answer.sources[0].id, outline.sources.find(({ id }) => outline.refs.get(id) === selectedRef).id);
 });

@@ -17,6 +17,7 @@ import {
   listCourseEntries,
   listPendingCandidates,
   listVersions,
+  MAX_BATCH,
 } from './shelf-import.mjs';
 import {
   extractDocument,
@@ -29,8 +30,10 @@ import {
   enhancedSearch,
   search as literalSearch,
 } from './shelf-search.mjs';
-import { appendAttempt, buildStudyPath, listAttempts, studyLocation } from './shelf-study.mjs';
+import { appendAttempt, buildStudyPath, listAttempts } from './shelf-study.mjs';
 import { setupTutor } from './shelf-tutor-ui.mjs';
+import { TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
+import { workspaceText } from './shelf-workspace-language.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -41,9 +44,12 @@ const els = {
   courseName: $('course-name'),
   courseSelect: $('course-select'),
   fileInput: $('file-input'),
+  folderInput: $('folder-input'),
+  importDrop: $('import-drop'),
   pendingFiles: $('pending-files'),
   importConfirm: $('import-confirm'),
   importCancel: $('import-cancel'),
+  importRetry: $('import-retry'),
   importStatus: $('import-status'),
   candidates: $('candidates'),
   candidateList: $('candidate-list'),
@@ -61,6 +67,16 @@ const els = {
   studyOutline: $('study-outline'),
   studyHistoryStatus: $('study-history-status'),
   studyHistory: $('study-history'),
+  chapterNav: $('chapter-nav'),
+  localChapters: $('local-chapters'),
+  mockChapters: $('mock-chapters'),
+  mockChaptersGroup: $('mock-chapters-group'),
+  concept: $('concept'),
+  conceptEmpty: $('concept-empty'),
+  conceptContent: $('concept-content'),
+  conceptAsk: $('concept-ask'),
+  indexCoverage: $('index-coverage'),
+  language: $('workspace-language'),
 };
 
 const state = {
@@ -69,8 +85,10 @@ const state = {
   courseId: null,
   libraryRequest: 0,
   pending: [],
-  selectionId: 0,
   importAbort: null,
+  language: 'en',
+  selectedConcept: null,
+  conceptRequest: 0,
   // One extraction run at a time in the UI as well: extractDocument
   // serializes backend runs globally, and the UI disables other starts
   // while a run is in flight so status messages never interleave.
@@ -93,6 +111,14 @@ const state = {
   studySaving: new Set(),
 };
 
+const t = (copy) => workspaceText(copy, state.language);
+const staticCopy = [...(document.querySelectorAll?.('[data-copy]') ?? [])]
+  .map((node) => [node, node.textContent.trim()]);
+
+function locationText(ref) {
+  return `${t(ref.kind === 'pdf-page' ? 'Page' : 'Line')} ${ref.number}`;
+}
+
 function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -114,17 +140,6 @@ function clearError() {
   els.appError.hidden = true;
 }
 
-async function readPendingFiles(fileList) {
-  // Read bytes now, before the transaction: importFiles stores exactly
-  // these bytes and never re-reads the File objects.
-  const out = [];
-  for (const file of fileList) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    out.push({ name: file.name, bytes });
-  }
-  return out;
-}
-
 async function refreshCourses() {
   state.courses = await listCourses(state.backend);
   const prev = state.courseId;
@@ -132,7 +147,7 @@ async function refreshCourses() {
   if (state.courses.length === 0) {
     const opt = document.createElement('option');
     opt.value = '';
-    opt.textContent = 'no course yet \u2014 create one above';
+    opt.textContent = t('Create a course to begin');
     els.courseSelect.append(opt);
     els.courseSelect.disabled = true;
     state.courseId = null;
@@ -158,6 +173,8 @@ async function refreshLibrary() {
   state.extractionRows.clear();
   els.entryList.replaceChildren();
   els.library.hidden = true;
+  els.indexCoverage.textContent = '';
+  resetConcept(courseId);
   resetStudy(courseId);
   resetTutor(courseId);
   if (!courseId) return;
@@ -173,18 +190,18 @@ async function refreshLibrary() {
     li.innerHTML = `
       <div class="entry-head">
         <span class="entry-name" title="${esc(entry.fileName)}">${esc(entry.fileName)}</span>
-        <button type="button" class="download secondary" data-file="${esc(entry.fileName)}">Get active original</button>
-        <button type="button" class="versions-toggle secondary" data-file="${esc(entry.fileName)}" aria-expanded="false">Versions (${entry.versions.length})</button>
+        <button type="button" class="download secondary" data-file="${esc(entry.fileName)}">${t('Get active original')}</button>
+        <button type="button" class="versions-toggle secondary" data-file="${esc(entry.fileName)}" aria-expanded="false">${t('Versions')} (${entry.versions.length})</button>
       </div>
       <div class="extract-actions">
-        <button type="button" class="extract-start primary" data-file="${esc(entry.fileName)}">Extract &amp; index</button>
-        <button type="button" class="extract-cancel secondary" data-file="${esc(entry.fileName)}" hidden>Cancel extraction</button>
+        <button type="button" class="extract-start primary" data-file="${esc(entry.fileName)}">${esc(t('Extract & index'))}</button>
+        <button type="button" class="extract-cancel secondary" data-file="${esc(entry.fileName)}" hidden>${t('Cancel extraction')}</button>
       </div>
       <p class="extract-status" hidden></p>
       <ul class="page-list" hidden aria-label="Extracted page and line references"></ul>
       <ul class="version-list" hidden></ul>`;
     els.entryList.append(li);
-    state.extractionRows.set(entry.fileName, { entry, li });
+    state.extractionRows.set(entry.fileName, { entry, li, indexed: false });
     li.querySelector('.download').addEventListener('click', () => downloadOriginal(entry));
     const toggle = li.querySelector('.versions-toggle');
     toggle.addEventListener('click', () => toggleVersions(li, entry, toggle));
@@ -194,6 +211,7 @@ async function refreshLibrary() {
   }
   if (request !== state.libraryRequest || courseId !== state.courseId) return;
   els.library.hidden = entries.length === 0;
+  renderIndexCoverage();
   await refreshStudyPlan(courseId);
   if (request === state.libraryRequest && courseId === state.courseId) await refreshStudyHistory(courseId);
 }
@@ -213,13 +231,13 @@ function renderSearchScope(courseId, entries) {
   els.searchVersion.replaceChildren();
   const active = document.createElement('option');
   active.value = '';
-  active.textContent = 'All active versions';
+  active.textContent = t('All active versions');
   els.searchVersion.append(active);
   for (const entry of entries) {
     for (const hash of uniqueVersionHashes(entry)) {
       const opt = document.createElement('option');
       opt.value = JSON.stringify({ fileName: entry.fileName, hash });
-      opt.textContent = `${entry.fileName} · ${hash.slice(0, 12)} · ${hash === entry.activeHash ? 'active' : 'kept'}`;
+      opt.textContent = `${entry.fileName} · ${hash.slice(0, 12)} · ${t(hash === entry.activeHash ? 'active' : 'kept')}`;
       opt.selected = opt.value === selected;
       els.searchVersion.append(opt);
     }
@@ -231,21 +249,92 @@ function appendReferenceActions(item, ref, anchor, isCurrent) {
   const open = document.createElement('button');
   open.type = 'button';
   open.className = 'secondary';
-  open.textContent = 'Open reference';
+  open.textContent = t('Open source');
   open.addEventListener('click', () => onOpenReference(ref, anchor, isCurrent));
   const original = document.createElement('button');
   original.type = 'button';
   original.className = 'secondary';
-  original.textContent = 'Download original';
+  original.textContent = t('Download original');
   original.addEventListener('click', () => downloadOriginal(ref, ref.hash, isCurrent));
   item.append(open, original);
+}
+
+function resetConcept(courseId) {
+  state.conceptRequest++;
+  state.selectedConcept = null;
+  els.chapterNav.hidden = !courseId;
+  els.localChapters.replaceChildren();
+  els.concept.hidden = !courseId;
+  els.conceptContent.replaceChildren();
+  els.conceptEmpty.hidden = false;
+  els.conceptAsk.hidden = true;
+}
+
+function chapterButton(title, ref, isCurrent) {
+  const button = studyText('button', title);
+  button.type = 'button';
+  button.className = 'secondary';
+  button.addEventListener('click', async () => {
+    if (!isCurrent() || ref.courseId !== state.courseId) return;
+    const ticket = ++state.conceptRequest;
+    const active = () => ticket === state.conceptRequest && ref.courseId === state.courseId && isCurrent();
+    state.selectedConcept = null;
+    changeTutorContext();
+    els.conceptContent.replaceChildren();
+    els.conceptAsk.hidden = true;
+    els.conceptEmpty.hidden = false;
+    try {
+      const resolved = await resolveSourceRef(state.backend, ref);
+      if (!active() || !resolved) return;
+      state.selectedConcept = ref;
+      els.conceptEmpty.hidden = true;
+      const excerpt = studyText('blockquote', resolved.text);
+      const heading = studyText('h3', title);
+      const source = studyText('p', `${ref.fileName} · ${locationText(ref)}`);
+      heading.tabIndex = -1;
+      els.conceptContent.append(heading, excerpt, source);
+      appendReferenceActions(els.conceptContent, ref, source, () => ref.courseId === state.courseId && ticket === state.conceptRequest);
+      els.conceptAsk.hidden = $('tutor-preview-form').hidden;
+      heading.focus?.();
+    } catch (error) {
+      if (active()) showError(error.message);
+    }
+  });
+  return button;
+}
+
+function renderMockChapters(outline, snapshot) {
+  els.mockChapters.replaceChildren();
+  els.mockChaptersGroup.hidden = !outline?.length;
+  for (const chapter of outline ?? []) {
+    const ref = snapshot.refs.get(chapter.citations[0].sourceId);
+    const active = () => snapshot.courseId === state.courseId;
+    const item = document.createElement('li');
+    const concepts = document.createElement('ul');
+    for (const concept of chapter.concepts) {
+      if (concept === chapter.title) continue;
+      const conceptSource = chapter.citations.find(({ quote }) => quote.includes(concept));
+      const conceptItem = document.createElement('li');
+      conceptItem.append(chapterButton(concept, snapshot.refs.get(conceptSource.sourceId), active));
+      concepts.append(conceptItem);
+    }
+    const titleSource = chapter.citations.find(({ quote }) => quote.includes(chapter.title));
+    item.append(chapterButton(chapter.title, snapshot.refs.get(titleSource?.sourceId) ?? ref, active), concepts);
+    els.mockChapters.append(item);
+  }
+}
+
+function renderIndexCoverage() {
+  const rows = [...state.extractionRows.values()];
+  const indexed = rows.filter((row) => row.indexed).length;
+  els.indexCoverage.textContent = `${t(indexed === rows.length ? 'Index complete' : 'Index incomplete')} · ${indexed}/${rows.length} ${t('indexed files')}`;
 }
 
 function renderSearchResults(rows, isCurrent) {
   for (const { ref, snippet } of rows) {
     const item = document.createElement('li');
     const title = document.createElement('p');
-    title.textContent = `${ref.fileName} · ${ref.kind === 'pdf-page' ? 'Page' : 'Line'} ${ref.number} · ${ref.hash.slice(0, 12)}`;
+    title.textContent = `${ref.fileName} · ${locationText(ref)} · ${ref.hash.slice(0, 12)}`;
     const preview = document.createElement('p');
     preview.textContent = snippet;
     item.append(title, preview);
@@ -254,8 +343,8 @@ function renderSearchResults(rows, isCurrent) {
   }
   els.searchResults.hidden = rows.length === 0;
   els.searchStatus.textContent = rows.length === 0
-    ? 'No matches in committed text. Extract course materials to add searchable text.'
-    : `${rows.length} match${rows.length === 1 ? '' : 'es'}`;
+    ? t('No matches in committed text. Extract course materials to add searchable text.')
+    : `${rows.length} ${t(rows.length === 1 ? 'match' : 'matches')}`;
 }
 
 async function onSearchSubmit(event) {
@@ -263,7 +352,7 @@ async function onSearchSubmit(event) {
   const { courseId } = state;
   const query = els.searchQuery.value;
   if (!courseId || !query.trim()) return;
-  invalidateSearch('Searching committed text…');
+  invalidateSearch(t('Searching committed text…'));
   const isCurrent = state.searchRequests.start();
   const duringExtraction = state.extractKey?.courseId === courseId;
   const search = els.searchMode.value === 'literal' || duringExtraction ? literalSearch : enhancedSearch;
@@ -274,7 +363,7 @@ async function onSearchSubmit(event) {
     if (isCurrent()) {
       renderSearchResults(rows, isCurrent);
       if (duringExtraction && els.searchMode.value !== 'literal') {
-        els.searchStatus.textContent += ' Using literal search while extraction runs.';
+        els.searchStatus.textContent += ` ${t('Using literal search while extraction runs.')}`;
       }
     }
   } catch (error) {
@@ -296,7 +385,7 @@ function resetStudy(courseId) {
   els.study.hidden = !courseId;
   els.studyOutline.replaceChildren();
   els.studyHistory.replaceChildren();
-  els.studyStatus.textContent = courseId ? 'Loading study plan…' : '';
+  els.studyStatus.textContent = courseId ? t('Loading study plan…') : '';
   els.studyHistoryStatus.textContent = '';
 }
 
@@ -326,13 +415,10 @@ function studyText(tag, content) {
   return element;
 }
 
-function studyFeedback(ref) {
-  return `Compare your explanation with the cited passage and check that your detail appears there. Self-check · ungraded\n\n${ref.text}`;
-}
-
 function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
   const item = document.createElement('li');
-  const source = from === to ? studyLocation(ref) : `Lines ${from}–${to} · exercise on line ${ref.number}`;
+  const source = from === to ? locationText(ref)
+    : `${t('Lines')} ${from}–${to} · ${t('exercise on line')} ${ref.number}`;
   const location = studyText('p', `${title} · ${source}`);
   item.append(location);
   appendReferenceActions(item, ref, location, isCurrent);
@@ -344,8 +430,11 @@ function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
   answer.required = true;
   answer.rows = 3;
   answer.value = state.studyDrafts.get(draftKey) ?? '';
-  label.append(studyText('span', prompt), answer);
-  const save = studyText('button', 'Save answer');
+  const question = state.language === 'en' ? prompt
+    : t('Read {source}. Explain its main idea in your own words and identify one detail from the source that supports your explanation.')
+      .replace('{source}', locationText(ref));
+  label.append(studyText('span', question), answer);
+  const save = studyText('button', t('Save answer'));
   save.type = 'submit';
   save.className = 'primary';
   const feedback = document.createElement('p');
@@ -355,7 +444,7 @@ function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
   state.studyForms.set(draftKey, controls);
   if (state.studySaving.has(draftKey)) {
     answer.disabled = save.disabled = true;
-    feedback.textContent = 'Saving answer…';
+    feedback.textContent = t('Saving answer…');
   }
   form.append(label, save, feedback);
   item.append(form);
@@ -365,17 +454,18 @@ function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
     const submitted = answer.value;
     state.studySaving.add(draftKey);
     save.disabled = answer.disabled = true;
-    feedback.textContent = 'Saving answer…';
+    feedback.textContent = t('Saving answer…');
     let saved;
     try {
       saved = await appendAttempt(state.backend, ref.courseId, {
-        id: globalThis.crypto.randomUUID(), ref, prompt, answer: submitted,
+        id: globalThis.crypto.randomUUID(), ref, prompt: question, answer: submitted,
       });
       state.studyDrafts.delete(draftKey);
       const current = state.studyForms.get(draftKey);
       if (current) {
         current.answer.value = '';
-        current.feedback.textContent = 'Answer saved. ' + studyFeedback(saved.ref);
+        const instruction = t('Compare your explanation with the cited passage and check that your detail appears there. Self-check · ungraded');
+        current.feedback.textContent = `${t('Answer saved.')} ${instruction}\n\n${saved.ref.text}`;
       }
     } catch (error) {
       const current = state.studyForms.get(draftKey);
@@ -404,23 +494,34 @@ async function refreshStudyPlan(courseId) {
     // rendered step below restores its own draft (renderStudyStep).
     collectStudyDrafts();
     els.studyOutline.replaceChildren();
+    els.localChapters.replaceChildren();
     for (const { fileName, steps } of outline) {
       const file = document.createElement('li');
       const plan = document.createElement('ol');
       plan.className = 'study-steps';
-      for (const step of steps) plan.append(renderStudyStep(step, isCurrent));
+      const chapters = document.createElement('li');
+      const links = document.createElement('ul');
+      chapters.append(studyText('strong', fileName), links);
+      for (const step of steps) {
+        plan.append(renderStudyStep(step, isCurrent));
+        const item = document.createElement('li');
+        item.append(chapterButton(step.title === fileName ? locationText(step.ref) : step.title, step.ref, isCurrent));
+        links.append(item);
+      }
+      els.localChapters.append(chapters);
       file.append(studyText('h3', fileName), plan);
       els.studyOutline.append(file);
     }
     els.studyStatus.textContent = outline.length
-      ? 'Work through the sections in order and compare each explanation with its source.'
-      : 'Extract a course material to create a study plan.';
+      ? t('Work through the sections in order and compare each explanation with its source.')
+      : t('Extract a course material to create a study plan.');
   } catch (error) {
     if (isCurrent()) {
       // Read the drafts out of the replaced textareas before the outline
       // is cleared, so a later successful reload can restore them.
       collectStudyDrafts();
       els.studyOutline.replaceChildren();
+      els.localChapters.replaceChildren();
       els.studyStatus.textContent = `Could not load study plan. ${error.message}`;
     }
   }
@@ -435,8 +536,8 @@ async function refreshStudyHistory(courseId) {
     els.studyHistory.replaceChildren();
     for (const { ref, prompt, answer, createdAt } of history) {
       const item = document.createElement('li');
-      const location = studyText('p', `${ref.fileName} · ${studyLocation(ref)} · ${ref.hash.slice(0, 12)}`);
-      const time = studyText('time', new Date(createdAt).toLocaleString());
+      const location = studyText('p', `${ref.fileName} · ${locationText(ref)} · ${ref.hash.slice(0, 12)}`);
+      const time = studyText('time', new Date(createdAt).toLocaleString(state.language));
       time.dateTime = createdAt;
       const response = studyText('p', answer);
       response.className = 'study-answer';
@@ -444,7 +545,7 @@ async function refreshStudyHistory(courseId) {
       appendReferenceActions(item, ref, location, isCurrent);
       els.studyHistory.append(item);
     }
-    els.studyHistoryStatus.textContent = history.length ? '' : 'Saved answers will appear here.';
+    els.studyHistoryStatus.textContent = history.length ? '' : t('Saved answers will appear here.');
   } catch (error) {
     if (isCurrent()) els.studyHistoryStatus.textContent = `Could not load answer history. ${error.message}`;
   }
@@ -485,11 +586,11 @@ function renderExtractionControls(entry, li) {
   const runningHash = runningHashFor(entry);
   const start = li.querySelector('.extract-start');
   start.disabled = runningHash !== null;
-  start.textContent = runningHash === entry.activeHash ? 'Extracting\u2026' : 'Extract & index';
+  start.textContent = t(runningHash === entry.activeHash ? 'Extracting…' : 'Extract & index');
   const cancel = li.querySelector('.extract-cancel');
   cancel.hidden = runningHash === null;
   cancel.dataset.hash = runningHash ?? '';
-  cancel.textContent = runningHash && runningHash !== entry.activeHash ? '取消旧版本提取' : 'Cancel extraction';
+  cancel.textContent = t(runningHash && runningHash !== entry.activeHash ? 'Cancel old version extraction' : 'Cancel extraction');
 }
 
 function isCurrentExtractionRow(entry, li) {
@@ -527,6 +628,8 @@ async function renderExtractionState(entry, li) {
   renderExtractionControls(entry, li);
   const statusParts = [];
   const { record, pages } = extracted;
+  const row = state.extractionRows.get(entry.fileName);
+  if (row?.li === li) row.indexed = record?.status === 'complete' && pages.some(({ text }) => text.trim());
   if (record) {
     const count = pages.length;
     const label = record.kind === 'text-line' ? 'line' : 'page';
@@ -578,7 +681,7 @@ function renderCommittedPages(li, groups) {
       const open = document.createElement('button');
       open.type = 'button';
       open.className = 'secondary page-open';
-      open.textContent = 'Open reference';
+      open.textContent = t('Open source');
       open.addEventListener('click', () => onOpenReference(page.ref, list));
       item.append(label);
       item.append(text);
@@ -658,6 +761,7 @@ async function onStartExtraction(entry, li) {
           && !runningHashFor(current.entry)) setEntryStatus(current.li, settledStatus);
     }
     if (courseId === state.courseId) await refreshStudyPlan(courseId);
+    if (courseId === state.courseId) renderIndexCoverage();
   }
 }
 
@@ -695,7 +799,7 @@ async function onOpenReference(ref, anchor, isCurrent = () => true) {
   detail.dataset.kind = resolved.ref.kind;
   detail.dataset.number = String(resolved.ref.number);
   detail.dataset.hash = resolved.ref.hash;
-  detail.textContent = `${resolved.ref.kind === 'pdf-page' ? 'Page' : 'Line'} ${resolved.ref.number} \u00b7 ${resolved.ref.fileName} @ ${resolved.ref.hash.slice(0, 12)}: ${resolved.text}`;
+  detail.textContent = `${locationText(resolved.ref)} \u00b7 ${resolved.ref.fileName} @ ${resolved.ref.hash.slice(0, 12)}: ${resolved.text}`;
   anchor.after(detail);
 }
 
@@ -752,8 +856,8 @@ async function toggleVersions(li, entry, toggle) {
     const liV = document.createElement('li');
     liV.className = `version${active ? ' active' : ''}`;
     liV.innerHTML = `
-      <span class="version-meta">${active ? 'active' : 'kept'} &middot; ${v.hash.slice(0, 12)} &middot; ${fmtBytes(v.size)}</span>
-      <button type="button" class="secondary" data-hash="${v.hash}">Get this version</button>`;
+      <span class="version-meta">${t(active ? 'active' : 'kept')} &middot; ${v.hash.slice(0, 12)} &middot; ${fmtBytes(v.size)}</span>
+      <button type="button" class="secondary" data-hash="${v.hash}">${t('Get this version')}</button>`;
     liV.querySelector('button').addEventListener('click', () => downloadOriginal(entry, v.hash));
     listEl.append(liV);
   }
@@ -761,81 +865,138 @@ async function toggleVersions(li, entry, toggle) {
 
 function renderPending() {
   els.pendingFiles.replaceChildren();
-  if (state.pending.length === 0) {
-    els.pendingFiles.hidden = true;
-    els.importConfirm.disabled = true;
-    return;
+  const busy = Boolean(state.importAbort);
+  const ready = state.pending.some(({ status }) => status === 'ready');
+  els.fileInput.disabled = els.folderInput.disabled = busy || !state.courseId;
+  els.pendingFiles.hidden = state.pending.length === 0;
+  els.importConfirm.disabled = !state.courseId || busy || !ready;
+  els.importCancel.hidden = !busy && !ready;
+  els.importRetry.hidden = busy || !state.pending.some(canRetryImport);
+  if (!state.pending.length) return;
+  const list = document.createElement('ul');
+  for (const { label, status, size } of state.pending) {
+    list.append(studyText('li', `${label} · ${fmtBytes(size)} · ${t(importStates[status])}`));
   }
-  const names = state.pending.map((f) => esc(f.name)).join(', ');
-  els.pendingFiles.textContent = `Ready to import ${state.pending.length} file(s): ${names}`;
-  els.pendingFiles.hidden = false;
-  els.importConfirm.disabled = state.courseId === null || state.importAbort !== null;
+  els.pendingFiles.append(list);
 }
 
-async function onFileChange() {
-  const selectionId = ++state.selectionId;
+const importStates = {
+  ready: 'Ready to read', reading: 'Reading…', saving: 'Ready to save', skipped: 'Skipped unsupported type',
+  limit: 'Skipped batch limit', readFailed: 'Read failed', saveFailed: 'Save failed', cancelled: 'Import cancelled',
+  imported: 'Imported', reused: 'Original already saved', candidate: 'Candidate version',
+};
+const canRetryImport = ({ status }) => ['readFailed', 'saveFailed', 'cancelled'].includes(status);
+
+function queueFiles(files) {
+  if (!state.courseId || state.importAbort || !files?.length) return;
   clearError();
-  state.pending = [];
+  setStatus('');
+  let eligible = 0;
+  state.pending = Array.from(files, (file) => {
+    const status = !kindForFileName(file.name) ? 'skipped' : ++eligible > MAX_BATCH ? 'limit' : 'ready';
+    return { file: status === 'ready' ? file : null, label: file.webkitRelativePath || file.name, size: file.size ?? 0, status };
+  });
+  els.fileInput.value = els.folderInput.value = '';
   renderPending();
-  const files = Array.from(els.fileInput.files ?? []);
-  if (files.length === 0) return;
-  try {
-    const pending = await readPendingFiles(files);
-    if (selectionId !== state.selectionId) return;
-    state.pending = pending;
-    renderPending();
-  } catch (error) {
-    if (selectionId !== state.selectionId) return;
-    showError(`Could not read the selected files: ${error.message}`);
-  }
 }
 
 function setStatus(text) {
   els.importStatus.textContent = text;
 }
 
+async function readImportFile(file, signal) {
+  signal.throwIfAborted();
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    return new Uint8Array(await Promise.race([file.arrayBuffer(), cancelled]));
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 async function onConfirmImport() {
-  if (!state.courseId || state.pending.length === 0 || state.importAbort) return;
+  const courseId = state.courseId;
+  const queue = state.pending;
+  const batch = queue.filter(({ status }) => status === 'ready');
+  if (!courseId || !batch.length || state.importAbort) return;
   clearError();
   invalidateSearch();
-  const selectionId = state.selectionId;
-  els.importConfirm.disabled = true;
-  els.importCancel.hidden = false;
-  state.importAbort = new AbortController();
-  setStatus(`Importing ${state.pending.length} file(s)\u2026`);
+  const controller = new AbortController();
+  const { signal } = controller;
+  state.importAbort = controller;
+  const redraw = () => { if (state.pending === queue) renderPending(); };
+  const prepared = [];
+  const files = [];
+  let saved = false;
   try {
-    const result = await importFiles(state.backend, state.courseId, state.pending, {
-      signal: state.importAbort.signal,
-    });
-    const parts = [`${result.count} file(s) processed`];
-    if (result.imported.length) parts.push(`${result.imported.length} new`);
-    if (result.reused.length) parts.push(`${result.reused.length} deduped`);
-    if (result.candidates.length) parts.push(`${result.candidates.length} candidate version(s) awaiting confirmation`);
-    setStatus(parts.join(' \u00b7 '));
-    if (selectionId === state.selectionId) {
-      els.fileInput.value = '';
-      state.pending = [];
-      renderPending();
+    for (const [index, item] of batch.entries()) {
+      signal.throwIfAborted();
+      item.status = 'reading';
+      if (state.pending === queue) setStatus(`${t('Reading…')} ${index + 1}/${batch.length}`);
+      redraw();
+      try {
+        const bytes = await readImportFile(item.file, signal);
+        if (!bytes.length) throw new Error('Empty file');
+        files.push({ name: item.file.name, bytes });
+        prepared.push(item);
+        item.status = 'saving';
+      } catch (error) {
+        if (signal.aborted) throw error;
+        item.status = 'readFailed';
+      }
     }
-    await refreshLibrary();
-    await refreshCandidates();
+    redraw();
+    if (files.length) {
+      const result = await importFiles(state.backend, courseId, files, { signal });
+      saved = true;
+      for (const [index, item] of prepared.entries()) {
+        item.status = result.fileStatuses[index];
+        item.file = null;
+      }
+    }
+    if (state.pending === queue) setStatus(`${t('Import finished')} · ${files.length}/${batch.length}`);
   } catch (error) {
-    invalidateSearch();
-    setStatus('');
-    if (error && error.name === 'ImportCancelled') {
-      setStatus('Import cancelled. Nothing was written.');
-    } else {
-      showError(`Import failed and was rolled back: ${error.message}`);
+    const cancelled = signal.aborted || error.name === 'ImportCancelled';
+    for (const item of batch) {
+      if (item.status !== 'readFailed') item.status = cancelled ? 'cancelled' : 'saveFailed';
+    }
+    if (state.pending === queue) {
+      setStatus(t(cancelled ? 'Import cancelled' : 'Save failed'));
+      if (!cancelled) showError(error.message);
     }
   } finally {
     state.importAbort = null;
-    els.importCancel.hidden = true;
     renderPending();
+  }
+  if (saved && courseId === state.courseId && !els.app.hidden) {
+    try {
+      await refreshLibrary();
+      await refreshCandidates();
+    } catch (error) {
+      if (courseId === state.courseId) showError(error.message);
+    }
   }
 }
 
 function onCancelImport() {
-  if (state.importAbort) state.importAbort.abort();
+  if (state.importAbort) {
+    state.importAbort.abort();
+    return;
+  }
+  state.pending = [];
+  setStatus(t('Import cancelled'));
+  renderPending();
+}
+
+function resetImportQueue() {
+  state.importAbort?.abort();
+  state.pending = [];
+  setStatus('');
+  renderPending();
 }
 
 // Candidates are always re-derived from persisted records for the
@@ -866,8 +1027,8 @@ function renderCandidates(candidates) {
         <span class="candidate-name" title="${esc(c.fileName)}">${esc(c.fileName)}</span>
         <span class="candidate-meta">new ${c.shortHash} &middot; ${fmtBytes(c.size)} &middot; current active ${c.activeHash.slice(0, 12)}</span>
       </div>
-      <button type="button" class="primary" data-file="${esc(c.fileName)}" data-hash="${c.hash}">Use this version (confirm)</button>
-      <button type="button" class="secondary" data-file="${esc(c.fileName)}">Keep current active</button>`;
+      <button type="button" class="primary" data-file="${esc(c.fileName)}" data-hash="${c.hash}">${t('Use this version (confirm)')}</button>
+      <button type="button" class="secondary" data-file="${esc(c.fileName)}">${t('Keep current active')}</button>`;
     li.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => onCandidateDecision(c, Boolean(btn.dataset.hash)));
     });
@@ -900,9 +1061,11 @@ async function onCourseSubmit(ev) {
   if (!name || !name.trim()) return;
   try {
     const { courseId } = await ensureCourse(state.backend, name);
+    const previousCourse = state.courseId;
     els.courseName.value = '';
     await refreshCourses();
     state.courseId = courseId;
+    if (previousCourse !== courseId) resetImportQueue();
     els.courseSelect.value = courseId;
     await refreshLibrary();
     await refreshCandidates();
@@ -914,7 +1077,11 @@ async function onCourseSubmit(ev) {
 
 async function onCourseSelectChange() {
   clearError();
-  state.courseId = els.courseSelect.value || null;
+  const courseId = els.courseSelect.value || null;
+  if (courseId !== state.courseId) {
+    state.courseId = courseId;
+    resetImportQueue();
+  }
   try {
     await refreshLibrary();
     await refreshCandidates();
@@ -941,6 +1108,7 @@ async function init() {
     state.backend = await createIndexedDBBackend({
       onVersionChange() {
         state.extractAbort?.abort();
+        resetImportQueue();
         invalidateSearch();
         resetStudy(null);
         resetTutor(null);
@@ -951,6 +1119,7 @@ async function init() {
     await refreshCourses();
     await refreshLibrary();
     await refreshCandidates();
+    renderPending();
     els.app.hidden = false;
   } catch (error) {
     showError(error.name === 'BlockedError' ? error.message : `Local storage is unavailable in this browser: ${error.message}`);
@@ -963,15 +1132,56 @@ els.searchForm.addEventListener('submit', onSearchSubmit);
 els.searchQuery.addEventListener('input', () => invalidateSearch());
 els.searchVersion.addEventListener('change', () => invalidateSearch());
 els.searchMode.addEventListener('change', () => invalidateSearch());
-els.fileInput.addEventListener('change', onFileChange);
+els.fileInput.addEventListener('change', () => queueFiles(els.fileInput.files));
+els.folderInput.addEventListener('change', () => queueFiles(els.folderInput.files));
+$('folder-picker').hidden = !('webkitdirectory' in els.folderInput);
+els.importDrop.addEventListener('dragover', (event) => {
+  if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return;
+  event.preventDefault();
+  if (!els.fileInput.disabled) els.importDrop.dataset.dragging = '';
+});
+els.importDrop.addEventListener('dragleave', () => { delete els.importDrop.dataset.dragging; });
+els.importDrop.addEventListener('drop', (event) => {
+  event.preventDefault();
+  delete els.importDrop.dataset.dragging;
+  queueFiles(event.dataTransfer?.files);
+});
 els.importConfirm.addEventListener('click', onConfirmImport);
 els.importCancel.addEventListener('click', onCancelImport);
+els.importRetry.addEventListener('click', () => {
+  if (state.importAbort) return;
+  for (const item of state.pending) if (canRetryImport(item)) item.status = 'ready';
+  setStatus('');
+  renderPending();
+  els.importConfirm.focus?.();
+});
 
-const resetTutor = setupTutor({
+const { reset: resetTutor, changeContext: changeTutorContext, focusQuestion } = setupTutor({
   getScope: () => ({
     backend: state.backend, courseId: state.courseId, extracting: state.extractKey?.courseId === state.courseId,
+    language: state.language, selectedRef: state.selectedConcept,
   }),
   appendReferenceActions,
+  locationText,
+  renderMockChapters,
+  t,
+});
+
+els.conceptAsk.addEventListener('click', focusQuestion);
+$('open-tutor').addEventListener('click', focusQuestion);
+els.language.addEventListener('change', async () => {
+  if (!TUTOR_LANGUAGES.includes(els.language.value) || els.language.value === state.language) return;
+  state.language = els.language.value;
+  if (document.documentElement) document.documentElement.lang = state.language;
+  for (const [node, copy] of staticCopy) node.textContent = t(copy);
+  renderPending();
+  if (!state.backend) return;
+  try {
+    await refreshCourses();
+    await refreshLibrary();
+  } catch (error) {
+    showError(error.message);
+  }
 });
 
 init();

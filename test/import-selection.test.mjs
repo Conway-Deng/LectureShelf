@@ -7,7 +7,7 @@ import test from 'node:test';
 import { createBackend } from './backend/node-backend.mjs';
 import { applyCandidate, ensureCourse, importFiles, listCourseEntries } from '../src/shelf-import.mjs';
 import * as extractApi from '../src/shelf-extract.mjs';
-import { tutorResult } from '../src/shelf-tutor-contract.mjs';
+import { tutorEvidenceAnswer, tutorResult } from '../src/shelf-tutor-contract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
 
 const enc = new TextEncoder();
@@ -240,7 +240,11 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) 
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   }
-  globalThis.document = { getElementById: get, createElement: element, body: element() };
+  const languageLabel = element('span');
+  languageLabel.textContent = 'Language';
+  globalThis.document = { getElementById: get, createElement: element, body: element(),
+    documentElement: element('html'), querySelectorAll: () => [languageLabel] };
+  get('folder-input').webkitdirectory = true;
   globalThis.selectionTestBackend = backend;
   globalThis.selectionTestKindForFileName = extractApi.kindForFileName;
   globalThis.selectionTestListExtractedPages = extractApi.listExtractedPages;
@@ -516,7 +520,7 @@ test('activating a replacement PDF can cancel the stalled old version and then e
     await approve.click();
     const cancel = rowFor(list, fileName).querySelector('.extract-cancel');
     assert.equal(cancel.hidden, false);
-    assert.equal(cancel.textContent, '取消旧版本提取');
+    assert.equal(cancel.textContent, 'Cancel old version extraction');
     assert.equal(cancel.dataset.hash, oldHash);
     oldRow.querySelector('.extract-cancel').click();
     cancel.dataset.hash = oldHash.slice(0, -1) + (oldHash.endsWith('0') ? '1' : '0');
@@ -717,35 +721,82 @@ test('PDF worker failure still extracts TXT/MD and downloads every original byte
   assert.ok(txtHash !== mdHash);
 });
 
-test('only the most recent file selection can be confirmed', async (t) => {
+test('picker, drop and folder queues read only after confirmation and preserve retry and course boundaries', async (t) => {
   const backend = await createBackend();
   const { courseId } = await ensureCourse(backend, 'Selection test');
+  const { courseId: otherCourse } = await ensureCourse(backend, 'Unrelated course');
   const { get } = await openApp(t, backend);
 
   const bytes = new TextEncoder().encode('content').buffer;
   const input = get('file-input');
   const confirm = get('import-confirm');
-  function select(name, read = async () => bytes) {
-    input.files = [{ name, arrayBuffer: read }];
-    return input.handlers.change();
+  const cancel = get('import-cancel');
+  const retry = get('import-retry');
+  const rows = () => get('pending-files').children[0]?.children.map(({ textContent }) => textContent) ?? [];
+  let reads = 0;
+  function file(name, read = async () => bytes) {
+    return { name, arrayBuffer() { reads++; return read(); } };
   }
 
-  await select('old.txt');
+  input.files = [file('old.txt')];
+  input.handlers.change();
   assert.equal(confirm.disabled, false);
-  const slow = Promise.withResolvers();
-  const firstRead = select('slow.txt', () => slow.promise);
-  assert.equal(confirm.disabled, true);
-  assert.equal(get('pending-files').hidden, true);
+  assert.equal(reads, 0);
+  cancel.handlers.click();
   await confirm.handlers.click();
-  assert.deepEqual(await listCourseEntries(backend, courseId), []);
+  assert.equal(reads, 0);
+  assert.deepEqual(rows(), []);
 
-  await select('latest.txt');
-  slow.resolve(bytes);
-  await firstRead;
-  assert.match(get('pending-files').textContent, /latest\.txt/);
+  input.files = [file('old.txt')];
+  input.handlers.change();
+  const folder = get('folder-input');
+  assert.equal(get('folder-picker').hidden, false);
+  folder.files = [{ ...file('folder.md'), webkitRelativePath: 'week-one/folder.md' }];
+  folder.handlers.change();
+  assert.match(rows()[0], /week-one\/folder\.md.*Ready to read/);
+  assert.equal(reads, 0);
+
+  let shouldFail = true;
+  const flaky = file('flaky.txt', async () => {
+    if (shouldFail) throw new Error('Read failure');
+    return bytes;
+  });
+  get('import-drop').handlers.drop({
+    preventDefault() {}, dataTransfer: { files: [file('latest.txt'), flaky, file('unsupported.zip')] },
+  });
+  assert.equal(reads, 0);
+  const saving = confirm.handlers.click();
+  assert.equal(confirm.disabled, true);
+  assert.match(rows()[0], /Reading/);
+  await saving;
+  assert.equal(reads, 2);
+  assert.ok(rows().some((row) => /flaky\.txt.*Read failed/.test(row)));
+  assert.ok(rows().some((row) => /unsupported\.zip.*Skipped/.test(row)));
+  assert.equal(retry.hidden, false);
+  shouldFail = false;
+  retry.handlers.click();
+  assert.equal(reads, 2);
   await confirm.handlers.click();
-  const entries = await listCourseEntries(backend, courseId);
-  assert.deepEqual(entries.map((entry) => entry.fileName), ['latest.txt']);
+  assert.equal(reads, 3);
+  assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['flaky.txt', 'latest.txt']);
+
+  const slow = Promise.withResolvers();
+  input.files = [file('slow.txt', () => slow.promise), file('unread.txt')];
+  input.handlers.change();
+  const cancelling = confirm.handlers.click();
+  cancel.handlers.click();
+  await cancelling;
+  assert.equal(reads, 4);
+  assert.ok(rows().every((row) => /Import cancelled/.test(row)));
+  retry.handlers.click();
+  const crossing = confirm.handlers.click();
+  get('course-select').value = otherCourse;
+  await get('course-select').handlers.change();
+  slow.resolve(bytes);
+  await crossing;
+  assert.equal(reads, 5);
+  assert.deepEqual(await listCourseEntries(backend, otherCourse), []);
+  assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['flaky.txt', 'latest.txt']);
 });
 
 // A2 regression: refreshStudyPlan reads every open draft before
@@ -984,7 +1035,7 @@ test('a new local course can import, search, study and restore append-only answe
   assert.deepEqual(new Uint8Array(await second.downloads[0].blob.arrayBuffer()), original);
 });
 
-test('Tutor previews and consents per request, opens the original and keeps operation results separate', async (t) => {
+test('a selected chapter opens its original and supports localized mock loading, failure and recovery', async (t) => {
   const backend = await createBackend();
   const { courseId } = await ensureCourse(backend, 'Active course');
   const { courseId: otherCourse } = await ensureCourse(backend, 'Other course');
@@ -993,6 +1044,8 @@ test('Tutor previews and consents per request, opens the original and keeps oper
   await extractApi.extractDocument(backend, courseId, 'notes.txt', imported[0].hash);
   const requests = [];
   const invite = crypto.randomUUID();
+  const firstReply = Promise.withResolvers();
+  const firstEntered = Promise.withResolvers();
   globalThis.location = new URL('http://127.0.0.1:8787/');
   t.after(() => { delete globalThis.location; });
   const { get } = await openApp(t, backend, async (url, init) => {
@@ -1000,17 +1053,31 @@ test('Tutor previews and consents per request, opens the original and keeps oper
     assert.ok(new Headers(init.headers).get('X-Tutor-Invite') === invite);
     const input = JSON.parse(init.body);
     requests.push(input);
-    if (input.operation === 'course_outline') {
+    if (requests.length === 1) {
+      firstEntered.resolve();
+      await firstReply.promise;
+    }
+    if (input.operation === 'course_outline' && !requests.some((row) => row.language === 'zh')) {
       return Response.json(tutorResult(input, 'unavailable', null, 'provider_unavailable'), { status: 503 });
     }
-    return Response.json(tutorResult(input, 'complete', {
-      text: 'Sample answer.',
-      citations: [{ sourceId: 's1', quote: passage }],
+    const citation = { sourceId: input.sources[0].id, quote: passage };
+    if (input.operation === 'course_outline') {
+      return Response.json(tutorResult(input, 'complete', [{ title: 'Retrieval practice', concepts: ['recall'], citations: [citation] }]));
+    }
+    return Response.json(tutorResult(input, 'incomplete', {
+      text: tutorEvidenceAnswer(input.language, passage),
+      citations: [citation],
     }));
   });
   const preview = get('tutor-preview-form');
   const send = get('tutor-send-form');
   const event = { preventDefault() {} };
+  const chapter = get('local-chapters').children[0].children[1].children[0].children[0];
+  await chapter.click();
+  assert.equal(get('concept-content').children[1].textContent, passage);
+  assert.equal(get('concept-ask').hidden, false);
+  get('concept-ask').handlers.click();
+  assert.equal(get('tutor-panel').open, true);
   get('tutor-question').value = 'What is retrieval practice?';
   await preview.handlers.submit({ ...event, submitter: { value: 'tutor_answer' } });
   assert.match(get('tutor-excerpts').children[1].textContent, /notes\.txt.*Line 1.*Retrieval practice/);
@@ -1019,12 +1086,20 @@ test('Tutor previews and consents per request, opens the original and keeps oper
   await send.handlers.submit(event);
   assert.equal(requests.length, 0);
   get('tutor-consent').checked = true;
-  await send.handlers.submit(event);
+  const pendingAnswer = send.handlers.submit(event);
+  await firstEntered.promise;
+  assert.match(get('tutor-status').textContent, /Running the local mock/);
+  firstReply.resolve();
+  await pendingAnswer;
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].consent, { accepted: true, courseId, sourceIds: ['s1'] });
+  const [source] = requests[0].sources;
+  assert.match(source.id, /^s_[0-9a-f]{64}$/);
+  assert.deepEqual(requests[0].consent, { accepted: true, courseId, sourceIds: [source.id] });
   const answer = get('tutor-answer');
-  assert.equal(answer.children[0].textContent, 'Tutor answer');
-  assert.match(answer.children[2].textContent, /Synthetic mock/);
+  assert.equal(answer.children[0].textContent, 'Tutor preview');
+  assert.match(answer.children[2].textContent, /Evidence incomplete/);
+  assert.match(answer.children[3].textContent, /answer unverified/);
+  assert.equal(answer.children.at(-1).href, '#study');
   const citation = answer.children.find((child) => child.textContent?.includes('Line 1'));
   await citation.children[0].click();
   assert.equal(citation.children.at(-1).dataset.hash, imported[0].hash);
@@ -1035,11 +1110,37 @@ test('Tutor previews and consents per request, opens the original and keeps oper
   await send.handlers.submit(event);
   assert.deepEqual(requests.map(({ operation }) => operation), ['tutor_answer', 'course_outline']);
   assert.equal(get('tutor-outline').children.at(-1).href, '#study');
-  assert.match(answer.children[2].textContent, /Evidence available/);
+  assert.match(answer.children[2].textContent, /Evidence incomplete/);
+  get('workspace-language').value = 'ms';
+  await get('workspace-language').handlers.change();
+  assert.equal(document.documentElement.lang, 'ms');
+  get('tutor-question').value = 'Apakah retrieval practice?';
+  await preview.handlers.submit({ ...event, submitter: { value: 'tutor_answer' } });
+  get('tutor-invite').value = invite;
+  get('tutor-consent').checked = true;
+  await send.handlers.submit(event);
+  assert.equal(requests[2].language, 'ms');
+  assert.match(answer.children[3].textContent, /Petikan kursus berkaitan.*Retrieval practice/);
+
+  get('workspace-language').value = 'zh';
+  await get('workspace-language').handlers.change();
+  assert.equal(document.documentElement.lang, 'zh');
+  await preview.handlers.submit({ ...event, submitter: { value: 'course_outline' } });
+  get('tutor-invite').value = invite;
+  get('tutor-consent').checked = true;
+  await send.handlers.submit(event);
+  assert.equal(requests[3].language, 'zh');
+  assert.equal(requests[3].sources[0].id, source.id);
+  assert.equal(get('mock-chapters-group').hidden, false);
+  assert.match(get('tutor-outline').children[1].textContent, /有可用证据/);
+  const concept = get('mock-chapters').children[0].children[1].children[0].children[0];
+  await concept.click();
+  assert.equal(get('concept-content').children[0].textContent, 'recall');
   get('course-select').value = otherCourse;
   await get('course-select').handlers.change();
   assert.equal(answer.children.length, 0);
   assert.equal(get('tutor-outline').children.length, 0);
+  assert.equal(get('concept-content').children.length, 0);
 });
 
 test('saving A directly after extracting B preserves the answer and its original reference', async (t) => {

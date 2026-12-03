@@ -88,12 +88,10 @@ async function testLatestSelection() {
   el('course-form').requestSubmit();
   await waitFor('course creation', () => el('course-select').selectedOptions[0]?.textContent === 'Selection test');
 
-  let finishSlowRead;
+  let reads = 0;
   const readFile = win.File.prototype.arrayBuffer;
   win.File.prototype.arrayBuffer = function () {
-    if (this.name === 'slow.txt') {
-      return new Promise((resolve) => { finishSlowRead = () => resolve(readFile.call(this)); });
-    }
+    reads++;
     return readFile.call(this);
   };
   function select(name) {
@@ -105,17 +103,16 @@ async function testLatestSelection() {
   const confirm = el('import-confirm');
   select('old.txt');
   await waitFor('first selection to be ready', () => !confirm.disabled);
-  select('slow.txt');
-  check(confirm.disabled && el('pending-files').hidden, 'A replacement read left the earlier selection ready');
-  confirm.dispatchEvent(new win.Event('click'));
+  el('import-cancel').click();
+  check(confirm.disabled && el('pending-files').hidden && reads === 0, 'Cancellation read from the selection');
+  select('old.txt');
   select('latest.txt');
   await waitFor('latest selection to be ready', () => !confirm.disabled);
-  finishSlowRead();
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  check(el('pending-files').textContent.includes('latest.txt'), 'A late read replaced the latest selection');
+  check(reads === 0 && el('pending-files').textContent.includes('latest.txt'), 'The latest selection was read before confirmation');
   confirm.click();
   await waitFor('latest selection to be imported', () => el('entry-list').textContent.includes('latest.txt'));
   check(el('entry-list').children.length === 1, 'A stale selection was imported');
+  check(reads === 1, 'Confirmation read more than the selected file');
 }
 
 async function snapshot(backend) {

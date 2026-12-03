@@ -3,121 +3,154 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lecture Shelf</title>
+  <title>LectureShelf</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <main class="shell">
-    <h1>Lecture Shelf</h1>
-    <p id="build-id" class="build-id">loading build id&hellip;</p>
-    <p class="note">Local study shelf. Import materials, keep the original bytes.</p>
+    <header class="workspace-header">
+      <h1>LectureShelf</h1>
+      <label for="workspace-language">
+        <span data-copy>Language</span>
+        <select id="workspace-language">
+          <option value="en" lang="en" selected>English</option>
+          <option value="ms" lang="ms">Bahasa Melayu</option>
+          <option value="zh" lang="zh">中文</option>
+        </select>
+      </label>
+    </header>
+    <p class="note" data-copy>Choose or create a course to start. Import your materials, then extract them to study with sources.</p>
 
-    <section id="app" class="app" hidden aria-live="polite">
+    <section id="app" class="app" hidden>
+      <div class="workspace-column">
       <section class="courses card">
-        <h2>Courses</h2>
+        <h2 data-copy>Courses</h2>
         <form id="course-form" class="course-form">
           <label>
-            <span>Course name</span>
-            <input id="course-name" name="courseName" type="text" maxlength="255" required autocomplete="off" placeholder="e.g. Data Structures">
+            <span data-copy>Course name</span>
+            <input id="course-name" name="courseName" type="text" maxlength="255" required autocomplete="off">
           </label>
-          <button type="submit" id="course-create">Select or create course</button>
+          <button type="submit" id="course-create" data-copy>Select or create course</button>
         </form>
         <label class="course-select-label">
-          <span>Active course</span>
-          <select id="course-select" aria-label="Active course"></select>
+          <span data-copy>Active course</span>
+          <select id="course-select"></select>
         </label>
       </section>
+      <nav class="card" id="chapter-nav" aria-labelledby="chapter-heading" hidden>
+        <h2 id="chapter-heading" data-copy>Chapters and concepts</h2>
+        <h3 data-copy>Local chapters</h3>
+        <ul id="local-chapters" class="chapters"></ul>
+        <div id="mock-chapters-group" hidden>
+          <h3 data-copy>Mock outline</h3>
+          <ul id="mock-chapters" class="chapters"></ul>
+        </div>
+        <button id="open-tutor" class="secondary mobile-tutor-open" type="button" data-copy>Open course Tutor</button>
+      </nav>
+      </div>
 
-      <section class="import card" aria-labelledby="import-heading">
-        <h2 id="import-heading">Import files</h2>
-        <p class="hint">Choose the course above, pick multiple files, then confirm. Duplicate bytes are stored once. Same name + different bytes (even inside one batch) becomes a candidate version &mdash; the active version only changes when you confirm it.</p>
-        <input id="file-input" type="file" multiple>
+      <div class="workspace-column">
+      <section class="import card" id="import-drop" aria-labelledby="import-heading">
+        <h2 id="import-heading" data-copy>Import files</h2>
+        <p class="hint" data-copy>Pick or drop PDF, TXT and Markdown files, then confirm to read them.</p>
+        <label><span data-copy>Choose files</span><input id="file-input" type="file" accept=".pdf,.txt,.md,.markdown" multiple></label>
+        <label id="folder-picker" hidden><span data-copy>Choose folder</span><input id="folder-input" type="file" webkitdirectory multiple></label>
         <div id="pending-files" class="pending-files" hidden></div>
         <div class="import-actions">
-          <button id="import-confirm" type="button" disabled>Confirm import</button>
-          <button id="import-cancel" type="button" class="secondary" hidden>Cancel import</button>
+          <button id="import-confirm" type="button" disabled data-copy>Confirm import</button>
+          <button id="import-cancel" type="button" class="secondary" hidden data-copy>Cancel import</button>
+          <button id="import-retry" type="button" class="secondary" hidden data-copy>Retry failed files</button>
         </div>
         <p id="import-status" class="status" role="status"></p>
       </section>
 
       <section id="candidates" class="candidates card" hidden>
-        <h2>Candidate versions</h2>
-        <p class="hint">A file with the same name but different bytes was imported. Confirm a candidate to make it the active version; every old version stays retrievable.</p>
+        <h2 data-copy>Candidate versions</h2>
+        <p class="hint" data-copy>Choose which version to use. All saved originals remain available.</p>
         <ul id="candidate-list" class="candidate-list"></ul>
+      </section>
+      <section id="concept" class="card" aria-labelledby="concept-heading" hidden>
+        <h2 id="concept-heading" data-copy>Selected concept</h2>
+        <p id="concept-empty" data-copy>Choose a chapter or concept from the course navigation.</p>
+        <div id="concept-content"></div>
+        <button id="concept-ask" type="button" class="secondary" hidden data-copy>Ask Tutor about this concept</button>
       </section>
 
       <section id="search" class="search card" hidden>
-        <h2>Search course materials</h2>
+        <h2 data-copy>Search course materials</h2>
         <form id="search-form" class="search-form">
           <label>
-            <span>Query</span>
-            <input id="search-query" name="q" type="text" maxlength="255" required autocomplete="off" placeholder="e.g. neural network">
+            <span data-copy>Query</span>
+            <input id="search-query" name="q" type="text" maxlength="255" required autocomplete="off">
           </label>
           <div class="search-controls">
             <label>
-              <span>Mode</span>
-              <select id="search-mode" aria-label="Search mode">
-                <option value="enhanced" selected>Enhanced (default)</option>
-                <option value="literal">Literal 12h (exact substring)</option>
+              <span data-copy>Mode</span>
+              <select id="search-mode">
+                <option value="enhanced" selected data-copy>Enhanced (default)</option>
+                <option value="literal" data-copy>Literal (exact substring)</option>
               </select>
             </label>
             <label>
-              <span>Version scope</span>
-              <select id="search-version" aria-label="Search version scope"></select>
+              <span data-copy>Version scope</span>
+              <select id="search-version"></select>
             </label>
           </div>
-          <button type="submit" class="primary">Search</button>
+          <button type="submit" class="primary" data-copy>Search</button>
         </form>
         <p id="search-status" class="status" role="status"></p>
         <ul id="search-results" class="search-results" hidden></ul>
       </section>
 
       <section id="library" class="library card" hidden>
-        <h2>Course materials</h2>
+        <h2 data-copy>Course materials</h2>
+        <p id="index-coverage" class="status" role="status"></p>
         <ul id="entry-list" class="entry-list"></ul>
       </section>
 
-      <section id="tutor-panel" class="card" aria-labelledby="tutor-heading" hidden>
-        <h2 id="tutor-heading">Course Tutor</h2>
-        <p id="tutor-static-fallback" hidden><a href="#study">Open the local study plan</a></p>
+      <section id="study" class="card" aria-labelledby="study-heading" hidden>
+        <h2 id="study-heading" data-copy>Local study plan</h2>
+        <p id="study-status" class="status" role="status"></p>
+        <ul id="study-outline" class="study-outline" aria-labelledby="study-heading"></ul>
+        <h3 data-copy>Answer history</h3>
+        <p id="study-history-status" class="status" role="status"></p>
+        <ol id="study-history" class="study-history"></ol>
+      </section>
+      </div>
+
+      <details id="tutor-panel" class="card tutor-drawer" hidden open>
+        <summary><span id="tutor-heading" data-copy>Course Tutor</span><span id="tutor-mock-label" class="mock-label" data-copy>Local mock</span></summary>
+        <p id="tutor-static-fallback" hidden><a href="#study" data-copy>Open the local study plan</a></p>
         <form id="tutor-preview-form" class="search-form" hidden>
-          <p class="hint">Synthetic mock for local testing. Responses are examples.</p>
+          <p class="hint" data-copy>This local mock uses matching excerpts from the active course.</p>
           <label>
-            <span>Question about this course</span>
+            <span data-copy>Question about this course or concept</span>
             <input id="tutor-question" type="text" maxlength="400" autocomplete="off">
           </label>
           <div class="search-controls">
-            <button type="submit" value="tutor_answer">Preview Tutor answer</button>
-            <button type="submit" value="course_outline" class="secondary">Preview course outline</button>
+            <button type="submit" value="tutor_answer" data-copy>Preview Tutor answer</button>
+            <button type="submit" value="course_outline" class="secondary" data-copy>Preview course outline</button>
           </div>
         </form>
         <p id="tutor-status" class="status" role="status"></p>
         <form id="tutor-send-form" class="search-form" hidden>
-          <div id="tutor-excerpts" aria-label="Local request preview"></div>
+          <div id="tutor-excerpts"></div>
           <label>
-            <span>Local mock invite</span>
+            <span data-copy>Local mock invite</span>
             <input id="tutor-invite" type="password" maxlength="128" autocomplete="off" required>
           </label>
           <label>
-            <span><input id="tutor-consent" type="checkbox" required> I agree to send this preview to the local mock.</span>
+            <input id="tutor-consent" type="checkbox" required>
+            <span class="consent-label" data-copy>I agree to send this preview to the local mock.</span>
           </label>
-          <button type="submit">Run synthetic mock</button>
+          <button type="submit" data-copy>Run local mock</button>
         </form>
-        <div id="tutor-outline" aria-label="Mock course outline"></div>
-        <div id="tutor-answer" aria-label="Mock Tutor answer"></div>
-      </section>
-
-      <section id="study" class="card" aria-labelledby="study-heading" hidden>
-        <h2 id="study-heading">Local study plan</h2>
-        <p id="study-status" class="status" role="status"></p>
-        <ul id="study-outline" class="study-outline" aria-label="Course outline"></ul>
-        <h3>Answer history</h3>
-        <p id="study-history-status" class="status" role="status"></p>
-        <ol id="study-history" class="study-history"></ol>
-      </section>
+        <div id="tutor-outline" aria-live="polite"></div>
+        <div id="tutor-answer" aria-live="polite"></div>
+      </details>
     </section>
 
-    <p id="app-error" class="error" hidden></p>
+    <p id="app-error" class="error" role="alert" hidden></p>
 
     <section class="samples">
       <h2>Public samples</h2>
@@ -126,6 +159,7 @@
         <li><a href="/samples/structured-revision-notes.txt">Field Notes on Structured Revision (plain text)</a></li>
       </ul>
     </section>
+    <p id="build-id" class="build-id">loading build id&hellip;</p>
   </main>
   <script type="module" src="/assets/main.js"></script>
 </body>

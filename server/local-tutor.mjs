@@ -1,0 +1,79 @@
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { Readable } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { createDistServer } from '../scripts/serve-dist.mjs';
+import { TUTOR_API } from '../src/shelf-tutor-contract.mjs';
+import worker, { TutorLedger } from '../worker/index.mjs';
+
+// Reuse the Worker admission, adapter and quota ledger with process-local SQLite.
+export function createLocalTutorServer({ invite, scenario, root } = {}) {
+  if (typeof invite !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/u.test(invite)) {
+    throw new Error('Set TUTOR_MOCK_INVITE to a generated local invite.');
+  }
+  const dist = createDistServer({ root });
+  const database = new DatabaseSync(':memory:');
+  const storage = {
+    sql: {
+      exec(query, ...parameters) {
+        const statement = database.prepare(query);
+        if (query.startsWith('SELECT')) {
+          return { one: () => statement.get(...parameters), toArray: () => statement.all(...parameters) };
+        }
+        statement.run(...parameters);
+      },
+    },
+    transactionSync(run) {
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        const result = run();
+        database.exec('COMMIT');
+        return result;
+      } catch (error) {
+        database.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+  const env = { TUTOR_MODE: 'local_mock', TUTOR_MOCK_INVITE: invite, TUTOR_MOCK_SCENARIO: scenario };
+  const ledger = new TutorLedger({ storage }, env);
+  const stub = { fetch: (url, init) => ledger.fetch(new Request(url, init)) };
+  env.TUTOR_LEDGER = { idFromName: (name) => name, get: () => stub };
+
+  const server = createServer(async (request, response) => {
+    const host = `127.0.0.1:${request.socket.localPort}`;
+    if (request.headers.host !== host || request.socket.localAddress !== '127.0.0.1') {
+      response.writeHead(403, { 'Cache-Control': 'no-store' }).end();
+      return;
+    }
+    if (request.url?.split('?')[0] !== TUTOR_API) {
+      dist.emit('request', request, response);
+      return;
+    }
+    const hasBody = request.method === 'POST';
+    try {
+      const result = await worker.fetch(new Request(`http://${host}${TUTOR_API}`, {
+        method: request.method,
+        headers: request.headers,
+        ...(hasBody ? { body: Readable.toWeb(request), duplex: 'half' } : {}),
+      }), env);
+      const body = await result.text();
+      response.writeHead(result.status, Object.fromEntries(result.headers)).end(body);
+    } catch {
+      response.writeHead(500, { 'Cache-Control': 'no-store' }).end();
+    }
+  });
+  server.once('close', () => database.close());
+  return server;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const port = Number(process.argv[2] ?? 8787);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Use a port from 1 through 65535.');
+  const server = createLocalTutorServer({
+    invite: process.env.TUTOR_MOCK_INVITE,
+    scenario: process.env.TUTOR_MOCK_SCENARIO,
+  });
+  server.listen(port, '127.0.0.1', () => console.log(`LectureShelf local mock at http://127.0.0.1:${port}`));
+}

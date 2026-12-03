@@ -27,7 +27,7 @@ import {
   versionKeyFor,
 } from './shelf-core.mjs';
 
-const MAX_BATCH = 2000;
+export const MAX_BATCH = 2000;
 
 function pendingHashesFor(entry) {
   // Older entries did not record decisions. Their first version was active on import.
@@ -86,8 +86,8 @@ export async function importFiles(backend, courseId, files, options = {}) {
     throw err;
   }
   const hashed = [];
-  for (const item of normalized) {
-    hashed.push({ ...item, hash: await sha256Hex(item.bytes) });
+  for (const [index, item] of normalized.entries()) {
+    hashed.push({ ...item, index, hash: await sha256Hex(item.bytes) });
   }
   // Group by name, preserving first-seen order so "first distinct hash
   // becomes active" is the user's selection order.
@@ -103,6 +103,7 @@ export async function importFiles(backend, courseId, files, options = {}) {
   const candidates = [];
   const imported = [];
   const reused = [];
+  const fileStatuses = [];
   try {
     const course = await txn.get('courses', courseId);
     if (course === undefined || course === null) {
@@ -125,6 +126,7 @@ export async function importFiles(backend, courseId, files, options = {}) {
           // Immutable version already recorded (from history or earlier
           // in this same batch): reuse it. Active pointer stays put.
           reused.push({ fileName, hash: item.hash, activeHash });
+          fileStatuses[item.index] = 'reused';
           continue;
         }
         const versionKey = versionKeyFor(courseId, fileName, item.hash);
@@ -141,7 +143,9 @@ export async function importFiles(backend, courseId, files, options = {}) {
           freshName = false;
           activeHash = item.hash;
           imported.push({ fileName, hash: item.hash, activeHash });
+          fileStatuses[item.index] = 'imported';
         } else {
+          fileStatuses[item.index] = 'candidate';
           pendingHashes.push(item.hash);
           candidates.push({
             courseId,
@@ -180,6 +184,7 @@ export async function importFiles(backend, courseId, files, options = {}) {
     imported,
     reused,
     candidates,
+    fileStatuses,
   };
 }
 
