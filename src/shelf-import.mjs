@@ -20,14 +20,31 @@
 import {
   blobKeyFor,
   entryKeyFor,
+  newCourseId,
   normalizeFile,
   nowStamp,
   sha256Hex,
   shortHash,
   versionKeyFor,
 } from './shelf-core.mjs';
+import { extractionKeyFor, pageKeyFor } from './shelf-extract.mjs';
 
 export const MAX_BATCH = 2000;
+
+export function suggestCourseName(files) {
+  const roots = files.map(({ webkitRelativePath = '' }) => webkitRelativePath.split('/'));
+  const folder = roots[0]?.[0].trim();
+  if (folder && folder.length <= 255 && roots.every((path) => path.length > 1 && path[0].trim() === folder)) {
+    return folder;
+  }
+  // A repeated, delimited course prefix must precede distinct file titles.
+  const names = [...new Set(files.map(({ name }) => name))];
+  const prefixes = names.map((name) => name.match(/^(.{3,255}?)\s+[-–—]\s+\S/u)?.[1].trim());
+  const prefix = prefixes[0];
+  const generic = /^(?:chapter|course|file|lecture|module|notes?|part|session|unit|week)$/iu;
+  return names.length > 1 && prefix && /\p{L}/u.test(prefix) && !generic.test(prefix)
+    && prefixes.every((value) => value === prefix) ? prefix : '';
+}
 
 function pendingHashesFor(entry) {
   // Older entries did not record decisions. Their first version was active on import.
@@ -58,7 +75,14 @@ async function abortTransaction(txn) {
 
 export async function importFiles(backend, courseId, files, options = {}) {
   validateBackend(backend);
-  if (typeof courseId !== 'string' || courseId === '') {
+  const creatingCourse = options.newCourseName !== undefined;
+  if (creatingCourse) {
+    if (courseId !== null || typeof options.newCourseName !== 'string'
+        || !options.newCourseName.trim() || options.newCourseName.length > 255) {
+      throw new TypeError('select an existing course or enter a new course name');
+    }
+    courseId = newCourseId();
+  } else if (typeof courseId !== 'string' || courseId === '') {
     throw new TypeError('courseId is required');
   }
   if (files === null || files === undefined) {
@@ -105,8 +129,9 @@ export async function importFiles(backend, courseId, files, options = {}) {
   const reused = [];
   const fileStatuses = [];
   try {
-    const course = await txn.get('courses', courseId);
-    if (course === undefined || course === null) {
+    if (creatingCourse) {
+      await txn.put('courses', courseId, { id: courseId, name: options.newCourseName.trim(), createdAt: stamp });
+    } else if (!await txn.get('courses', courseId)) {
       throw new Error(`unknown course: ${courseId}`);
     }
     for (const [fileName, items] of byName) {
@@ -122,14 +147,16 @@ export async function importFiles(backend, courseId, files, options = {}) {
       // hash becomes active. Otherwise the pointer never moves here.
       let freshName = !existedBeforeBatch;
       for (const item of items) {
+        const versionKey = versionKeyFor(courseId, fileName, item.hash);
         if (versions.includes(item.hash)) {
           // Immutable version already recorded (from history or earlier
           // in this same batch): reuse it. Active pointer stays put.
-          reused.push({ fileName, hash: item.hash, activeHash });
+          const version = await txn.get('versions', versionKey);
+          reused.push({ fileName, hash: item.hash, activeHash, instanceId: version?.instanceId ?? null });
           fileStatuses[item.index] = 'reused';
           continue;
         }
-        const versionKey = versionKeyFor(courseId, fileName, item.hash);
+        const instanceId = globalThis.crypto.randomUUID();
         await txn.put('versions', versionKey, {
           key: versionKey,
           courseId,
@@ -137,12 +164,13 @@ export async function importFiles(backend, courseId, files, options = {}) {
           hash: item.hash,
           size: item.bytes.byteLength,
           createdAt: stamp,
+          instanceId,
         });
         versions.push(item.hash);
         if (freshName) {
           freshName = false;
           activeHash = item.hash;
-          imported.push({ fileName, hash: item.hash, activeHash });
+          imported.push({ fileName, hash: item.hash, activeHash, instanceId });
           fileStatuses[item.index] = 'imported';
         } else {
           fileStatuses[item.index] = 'candidate';
@@ -186,6 +214,41 @@ export async function importFiles(backend, courseId, files, options = {}) {
     candidates,
     fileStatuses,
   };
+}
+
+export async function removeMaterial(backend, courseId, fileName) {
+  validateBackend(backend);
+  if (typeof courseId !== 'string' || !courseId || typeof fileName !== 'string' || !fileName) {
+    throw new TypeError('courseId and fileName are required');
+  }
+  const txn = backend.transaction(['entries', 'versions', 'blobs', 'extractions', 'pages'], {});
+  const entryKey = entryKeyFor(courseId, fileName);
+  try {
+    const entry = await txn.get('entries', entryKey);
+    if (!entry) {
+      await txn.done;
+      return false;
+    }
+    await txn.delete('entries', entryKey);
+    const retainedHashes = new Set((await txn.getAll('entries'))
+      .filter((other) => other.courseId === courseId).flatMap((other) => other.versions));
+    for (const hash of entry.versions) {
+      await txn.delete('versions', versionKeyFor(courseId, fileName, hash));
+      await txn.delete('extractions', extractionKeyFor(courseId, fileName, hash));
+      if (!retainedHashes.has(hash)) await txn.delete('blobs', blobKeyFor(courseId, hash));
+    }
+    for (const page of await txn.getAll('pages')) {
+      if (page.courseId === courseId && page.fileName === fileName
+          && page.key === pageKeyFor(courseId, fileName, page.hash, page.number)) {
+        await txn.delete('pages', page.key);
+      }
+    }
+    await txn.done;
+    return true;
+  } catch (error) {
+    await abortTransaction(txn);
+    throw error;
+  }
 }
 
 // Resolve one candidate. Only an explicit activation flips the pointer.
@@ -232,7 +295,7 @@ export async function applyCandidate(backend, courseId, fileName, hash, options 
     };
     await txn.put('entries', entryKey, updated);
     await txn.done;
-    return updated;
+    return options.keepCurrent ? updated : { ...updated, instanceId: version.instanceId ?? null };
   } catch (error) {
     await abortTransaction(txn);
     throw error;
@@ -318,17 +381,19 @@ export async function listPendingCandidates(backend, courseId) {
 
 export async function listCourseEntries(backend, courseId) {
   validateBackend(backend);
-  const txn = backend.transaction(['courses', 'entries'], {});
+  const txn = backend.transaction(['courses', 'entries', 'versions'], {});
   const course = await txn.get('courses', courseId);
   if (course === undefined || course === null) {
     throw new Error(`unknown course: ${courseId}`);
   }
   const all = await txn.getAll?.('entries');
-  let entries;
+  const entries = [];
   if (Array.isArray(all)) {
-    entries = all.filter((e) => e && e.courseId === courseId);
-  } else {
-    entries = [];
+    for (const entry of all) {
+      if (entry?.courseId !== courseId) continue;
+      const version = await txn.get('versions', versionKeyFor(courseId, entry.fileName, entry.activeHash));
+      entries.push({ ...entry, instanceId: version?.instanceId ?? null });
+    }
   }
   await txn.done;
   return entries.sort((a, b) => a.fileName.localeCompare(b.fileName));
@@ -374,7 +439,7 @@ export async function ensureCourse(backend, courseName) {
     await txn.done;
     return { courseId: match.id, created: false };
   }
-  const courseId = `c_${globalThis.crypto.randomUUID()}`;
+  const courseId = newCourseId();
   await txn.put('courses', courseId, {
     id: courseId,
     name: courseName.trim(),

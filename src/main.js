@@ -9,7 +9,6 @@
 import { createIndexedDBBackend } from './shelf-indexeddb.mjs';
 import {
   applyCandidate,
-  ensureCourse,
   getActiveBytes,
   getVersionBytes,
   importFiles,
@@ -18,6 +17,8 @@ import {
   listPendingCandidates,
   listVersions,
   MAX_BATCH,
+  removeMaterial,
+  suggestCourseName,
 } from './shelf-import.mjs';
 import {
   extractDocument,
@@ -40,9 +41,11 @@ const els = {
   app: $('app'),
   appError: $('app-error'),
   buildId: $('build-id'),
-  courseForm: $('course-form'),
-  courseName: $('course-name'),
   courseSelect: $('course-select'),
+  importDestination: $('import-destination'),
+  importCourse: $('import-course'),
+  importName: $('import-name'),
+  importNameLabel: $('import-name-label'),
   fileInput: $('file-input'),
   folderInput: $('folder-input'),
   importDrop: $('import-drop'),
@@ -77,7 +80,12 @@ const els = {
   conceptAsk: $('concept-ask'),
   indexCoverage: $('index-coverage'),
   language: $('workspace-language'),
+  studyEmpty: $('study-empty'),
 };
+const views = Object.fromEntries(['import', 'study', 'progress'].map((view) => [view, {
+  button: $(`nav-${view}`), panel: $(`${view}-view`),
+}]));
+const NEW_COURSE = 'new';
 
 const state = {
   backend: null,
@@ -89,11 +97,13 @@ const state = {
   language: 'en',
   selectedConcept: null,
   conceptRequest: 0,
-  // One extraction run at a time in the UI as well: extractDocument
-  // serializes backend runs globally, and the UI disables other starts
-  // while a run is in flight so status messages never interleave.
+  // The UI queues active versions by material, and extraction serializes writes.
   extractAbort: null,
   extractKey: null,
+  extractionQueue: new Map(),
+  removing: new Set(),
+  manualView: false,
+  studyReady: false,
   // fileName -> activeHash snapshot per rendered course row. Kept in
   // sync on every refreshLibrary so operations are pinned to the exact
   // immutable version shown when the row rendered.
@@ -140,24 +150,48 @@ function clearError() {
   els.appError.hidden = true;
 }
 
+function showView(view) {
+  els.app.dataset.view = view;
+  for (const [name, { button, panel }] of Object.entries(views)) {
+    panel.hidden = name !== view;
+    if (name === view) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+}
+
+function courseLabel(course) {
+  return state.courses.some(({ id, name }) => id !== course.id && name === course.name)
+    ? `${course.name} · ${course.id.slice(2, 10)}` : course.name;
+}
+
+function appendOption(select, value, label) {
+  const option = document.createElement('option');
+  option.value = value;
+  option.textContent = label;
+  select.append(option);
+}
+
+function renderImportCourses(selected = els.importCourse.value) {
+  els.importCourse.replaceChildren();
+  if (state.courses.length) appendOption(els.importCourse, '', t('Choose a destination'));
+  for (const course of state.courses) appendOption(els.importCourse, course.id, courseLabel(course));
+  appendOption(els.importCourse, NEW_COURSE, t('Create a new course'));
+  els.importCourse.value = selected === NEW_COURSE || state.courses.some(({ id }) => id === selected)
+    ? selected : state.courses.length ? '' : NEW_COURSE;
+}
+
 async function refreshCourses() {
   state.courses = await listCourses(state.backend);
   const prev = state.courseId;
   els.courseSelect.replaceChildren();
   if (state.courses.length === 0) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = t('Create a course to begin');
-    els.courseSelect.append(opt);
+    appendOption(els.courseSelect, '', t('Import materials to create a course'));
     els.courseSelect.disabled = true;
     state.courseId = null;
   } else {
     els.courseSelect.disabled = false;
     for (const course of state.courses) {
-      const opt = document.createElement('option');
-      opt.value = course.id;
-      opt.textContent = course.name;
-      els.courseSelect.append(opt);
+      appendOption(els.courseSelect, course.id, courseLabel(course));
     }
     const kept = state.courses.find((c) => c.id === prev);
     state.courseId = kept ? kept.id : state.courses[0].id;
@@ -171,6 +205,8 @@ async function refreshLibrary() {
   invalidateSearch();
   els.searchSection.hidden = true;
   state.extractionRows.clear();
+  els.studyEmpty.hidden = Boolean(courseId);
+  state.studyReady = false;
   els.entryList.replaceChildren();
   els.library.hidden = true;
   els.indexCoverage.textContent = '';
@@ -192,17 +228,20 @@ async function refreshLibrary() {
         <span class="entry-name" title="${esc(entry.fileName)}">${esc(entry.fileName)}</span>
         <button type="button" class="download secondary" data-file="${esc(entry.fileName)}">${t('Get active original')}</button>
         <button type="button" class="versions-toggle secondary" data-file="${esc(entry.fileName)}" aria-expanded="false">${t('Versions')} (${entry.versions.length})</button>
+        <button type="button" class="remove-material secondary" aria-label="${esc(t('Remove {material}').replace('{material}', () => entry.fileName))}">${t('Remove')}</button>
       </div>
       <div class="extract-actions">
         <button type="button" class="extract-start primary" data-file="${esc(entry.fileName)}">${esc(t('Extract & index'))}</button>
         <button type="button" class="extract-cancel secondary" data-file="${esc(entry.fileName)}" hidden>${t('Cancel extraction')}</button>
       </div>
-      <p class="extract-status" hidden></p>
+      <p class="extract-status" role="status" hidden></p>
       <ul class="page-list" hidden aria-label="Extracted page and line references"></ul>
       <ul class="version-list" hidden></ul>`;
     els.entryList.append(li);
     state.extractionRows.set(entry.fileName, { entry, li, indexed: false });
-    li.querySelector('.download').addEventListener('click', () => downloadOriginal(entry));
+    li.querySelector('.download').addEventListener('click', () => downloadOriginal(entry, null,
+      () => isCurrentExtractionRow(entry, li)));
+    li.querySelector('.remove-material').addEventListener('click', () => onRemoveMaterial(entry, li));
     const toggle = li.querySelector('.versions-toggle');
     toggle.addEventListener('click', () => toggleVersions(li, entry, toggle));
     li.querySelector('.extract-start').addEventListener('click', () => onStartExtraction(entry, li));
@@ -233,16 +272,18 @@ function renderSearchScope(courseId, entries) {
   active.value = '';
   active.textContent = t('All active versions');
   els.searchVersion.append(active);
+  let selectedExists = false;
   for (const entry of entries) {
     for (const hash of uniqueVersionHashes(entry)) {
       const opt = document.createElement('option');
       opt.value = JSON.stringify({ fileName: entry.fileName, hash });
       opt.textContent = `${entry.fileName} · ${hash.slice(0, 12)} · ${t(hash === entry.activeHash ? 'active' : 'kept')}`;
-      opt.selected = opt.value === selected;
+      if (opt.value === selected) selectedExists = true;
       els.searchVersion.append(opt);
     }
   }
-  els.searchSection.hidden = false;
+  els.searchVersion.value = selectedExists ? selected : '';
+  els.searchSection.hidden = entries.length === 0;
 }
 
 function appendReferenceActions(item, ref, anchor, isCurrent) {
@@ -386,7 +427,7 @@ function resetStudy(courseId) {
   els.studyOutline.replaceChildren();
   els.studyHistory.replaceChildren();
   els.studyStatus.textContent = courseId ? t('Loading study plan…') : '';
-  els.studyHistoryStatus.textContent = '';
+  els.studyHistoryStatus.textContent = courseId ? '' : t('Saved answers will appear here.');
 }
 
 // Draft identity: course, file name, version hash, reference kind and
@@ -490,6 +531,7 @@ async function refreshStudyPlan(courseId) {
   try {
     const outline = await buildStudyPath(state.backend, courseId);
     if (!isCurrent()) return;
+    state.studyReady = outline.length > 0;
     // Read the current drafts before any input box is replaced; each
     // rendered step below restores its own draft (renderStudyStep).
     collectStudyDrafts();
@@ -534,7 +576,15 @@ async function refreshStudyHistory(courseId) {
     const history = await listAttempts(state.backend, courseId);
     if (!isCurrent()) return;
     els.studyHistory.replaceChildren();
+    const references = new Map();
     for (const { ref, prompt, answer, createdAt } of history) {
+      const key = JSON.stringify([ref.fileName, ref.hash]);
+      if (!references.has(key)) {
+        const { pages } = await listExtractedPages(state.backend, courseId, ref.fileName, ref.hash);
+        if (!isCurrent()) return;
+        references.set(key, new Set(pages.map(({ ref }) => `${ref.kind}:${ref.number}`)));
+      }
+      const available = references.get(key).has(`${ref.kind}:${ref.number}`);
       const item = document.createElement('li');
       const location = studyText('p', `${ref.fileName} · ${locationText(ref)} · ${ref.hash.slice(0, 12)}`);
       const time = studyText('time', new Date(createdAt).toLocaleString(state.language));
@@ -542,7 +592,8 @@ async function refreshStudyHistory(courseId) {
       const response = studyText('p', answer);
       response.className = 'study-answer';
       item.append(location, time, studyText('p', prompt), response);
-      appendReferenceActions(item, ref, location, isCurrent);
+      if (available) appendReferenceActions(item, ref, location, isCurrent);
+      else item.append(studyText('p', t('Source unavailable in this course')));
       els.studyHistory.append(item);
     }
     els.studyHistoryStatus.textContent = history.length ? '' : t('Saved answers will appear here.');
@@ -577,24 +628,55 @@ function uniqueVersionHashes(entry) {
   return hashes;
 }
 
-function runningHashFor(entry) {
-  const key = state.extractKey;
-  return key?.courseId === entry.courseId && key.fileName === entry.fileName ? key.hash : null;
+function runningExtractionFor(entry) {
+  const task = state.extractKey;
+  return task?.courseId === entry.courseId && task.fileName === entry.fileName ? task : null;
+}
+
+function materialKey({ courseId, fileName }) {
+  return JSON.stringify([courseId, fileName]);
+}
+
+function sameExtractionVersion(entry, other) {
+  return other?.activeHash === entry.activeHash && other?.instanceId === entry.instanceId;
+}
+
+function queueExtraction(entry, force = false) {
+  const key = materialKey(entry);
+  if (state.removing.has(key) || sameExtractionVersion(entry, runningExtractionFor(entry))) return;
+  if (!force && sameExtractionVersion(entry, state.extractionQueue.get(key))) return;
+  state.extractionQueue.set(key, { ...entry, force });
+}
+
+async function drainExtractionQueue() {
+  while (!state.extractAbort && !state.removing.size && state.extractionQueue.size && !els.app.hidden) {
+    const [key, entry] = state.extractionQueue.entries().next().value;
+    state.extractionQueue.delete(key);
+    const row = state.extractionRows.get(entry.fileName);
+    if (!entry.force && entry.courseId === state.courseId && sameExtractionVersion(entry, row?.entry) && row?.indexed) {
+      renderExtractionControls(row.entry, row.li);
+      continue;
+    }
+    await runExtraction(entry);
+  }
 }
 
 function renderExtractionControls(entry, li) {
-  const runningHash = runningHashFor(entry);
+  const running = runningExtractionFor(entry);
+  const extracting = sameExtractionVersion(entry, running);
+  const queued = sameExtractionVersion(entry, state.extractionQueue.get(materialKey(entry)));
   const start = li.querySelector('.extract-start');
-  start.disabled = runningHash !== null;
-  start.textContent = t(runningHash === entry.activeHash ? 'Extracting…' : 'Extract & index');
+  start.disabled = running !== null || queued;
+  start.textContent = t(extracting ? 'Extracting…' : queued ? 'Queued for indexing' : 'Extract & index');
   const cancel = li.querySelector('.extract-cancel');
-  cancel.hidden = runningHash === null;
-  cancel.dataset.hash = runningHash ?? '';
-  cancel.textContent = t(runningHash && runningHash !== entry.activeHash ? 'Cancel old version extraction' : 'Cancel extraction');
+  cancel.hidden = running === null;
+  cancel.dataset.hash = running?.activeHash ?? '';
+  cancel.textContent = t(running && !extracting ? 'Cancel old version extraction' : 'Cancel extraction');
 }
 
 function isCurrentExtractionRow(entry, li) {
-  return entry.courseId === state.courseId && state.extractionRows.get(entry.fileName)?.li === li;
+  return entry.courseId === state.courseId && state.extractionRows.get(entry.fileName)?.li === li
+    && !state.removing.has(materialKey(entry));
 }
 
 function setEntryStatus(li, text) {
@@ -629,13 +711,18 @@ async function renderExtractionState(entry, li) {
   const statusParts = [];
   const { record, pages } = extracted;
   const row = state.extractionRows.get(entry.fileName);
-  if (row?.li === li) row.indexed = record?.status === 'complete' && pages.some(({ text }) => text.trim());
+  if (row?.li === li) {
+    row.indexed = record?.status === 'complete' && pages.some(({ text }) => text.trim());
+    row.emptyExtraction = record?.status === 'complete' && !row.indexed;
+  }
   if (record) {
     const count = pages.length;
     const label = record.kind === 'text-line' ? 'line' : 'page';
     const done = record.status === 'complete';
     statusParts.push(`${done ? 'complete' : 'in progress'} \u00b7 ${count ?? '?'} ${label}${count === 1 ? '' : 's'} committed \u00b7 ${hash.slice(0, 12)}`);
-  } else if (runningHashFor(entry) !== hash) {
+    if (!start.disabled && !done) start.textContent = t('Resume extraction');
+    if (row?.emptyExtraction) statusParts.push(t('No indexable text found. Download the original to read it.'));
+  } else if (!sameExtractionVersion(entry, runningExtractionFor(entry))) {
     statusParts.push('not extracted yet \u00b7 ' + hash.slice(0, 12));
   }
   setEntryStatus(li, statusParts.join(' \u00b7 ') || null);
@@ -646,7 +733,7 @@ async function renderExtractionState(entry, li) {
 // dataset; every page row keeps its own immutable ref object. A
 // superseded version keeps its rows after the active pointer moved,
 // because listExtractedPages is keyed by the ref's own hash.
-function renderCommittedPages(li, groups) {
+function renderCommittedPages(entry, li, groups) {
   const list = li.querySelector('.page-list');
   list.replaceChildren();
   const rendered = Array.isArray(groups) ? groups : [];
@@ -682,7 +769,7 @@ function renderCommittedPages(li, groups) {
       open.type = 'button';
       open.className = 'secondary page-open';
       open.textContent = t('Open source');
-      open.addEventListener('click', () => onOpenReference(page.ref, list));
+      open.addEventListener('click', () => onOpenReference(page.ref, list, () => isCurrentExtractionRow(entry, li)));
       item.append(label);
       item.append(text);
       item.append(open);
@@ -712,63 +799,126 @@ async function refreshExtractionList(entry, li) {
       groups.push({ hash, active: hash === entry.activeHash, ...extracted });
     }
   }
-  renderCommittedPages(li, groups);
+  renderCommittedPages(entry, li, groups);
   await renderExtractionState(entry, li);
 }
 
 async function onStartExtraction(entry, li) {
-  if (!isCurrentExtractionRow(entry, li) || !entry.activeHash || state.extractAbort) return;
+  if (!isCurrentExtractionRow(entry, li) || !entry.activeHash) return;
   clearError();
-  const { courseId, fileName, activeHash: hash } = entry;
-  state.extractAbort = new AbortController();
-  state.extractKey = { courseId, fileName, hash };
-  invalidateSearch();
-  resetTutor(courseId);
+  queueExtraction(entry, true);
   renderExtractionControls(entry, li);
-  setEntryStatus(li, `Extracting "${fileName}" @ ${hash.slice(0, 12)}\u2026 committed pages appear below.`);
+  await drainExtractionQueue();
+}
+
+async function runExtraction(entry) {
+  const { courseId, fileName, activeHash: hash, instanceId } = entry;
+  const controller = new AbortController();
+  const task = { courseId, fileName, activeHash: hash, instanceId, removed: false };
+  state.extractAbort = controller;
+  state.extractKey = task;
+  const visible = () => !task.removed && !els.app.hidden && courseId === state.courseId;
+  const currentRow = () => visible() && state.extractionRows.get(fileName);
+  if (visible()) {
+    invalidateSearch();
+    resetTutor(courseId);
+  }
+  const row = currentRow();
+  if (row) {
+    renderExtractionControls(row.entry, row.li);
+    if (sameExtractionVersion(entry, row.entry)) setEntryStatus(row.li, t('Extracting…'));
+  }
   // The settled outcome (cancelled / failed / completed) must survive
   // the finally-block refresh: renderExtractionState() would otherwise
   // overwrite it with the generic persisted-state line.
   let settledStatus = null;
+  let needsRetry = false;
   try {
     const result = await extractDocument(state.backend, courseId, fileName, hash, {
-      signal: state.extractAbort.signal,
+      signal: controller.signal,
+      instanceId,
+      pageSink({ number, total }) {
+        const row = currentRow();
+        if (row && sameExtractionVersion(entry, row.entry)) setEntryStatus(row.li, `${t('Extracting…')} ${number}/${total}`);
+      },
     });
-    if (courseId !== state.courseId) return;
+    if (!visible()) return;
     const count = result.committed;
     settledStatus = `Extraction ${result.record.status}: ${count} new ${result.kind === 'text-line' ? 'line' : 'page'}${count === 1 ? '' : 's'} committed.`;
   } catch (error) {
-    if (courseId !== state.courseId) return;
+    if (!visible()) return;
     if (error && error.name === 'ExtractionCancelled') {
       const kept = error.committed ?? 0;
       settledStatus = `Extraction cancelled. ${kept} committed checkpoint${kept === 1 ? '' : 's'} kept; resume continues from the cursor.`;
     } else {
-      showError(`Extraction failed for "${fileName}": ${error.message}. Original stays downloadable and TXT/MD files remain extractable.`);
-      settledStatus = `Extraction failed: ${error.message}`;
+      showError(`${t('Extraction failed. The original is available to download.')} ${fileName}: ${error.message}`);
+      settledStatus = `${t('Extraction failed')}: ${error.message}`;
+      needsRetry = true;
     }
   } finally {
     // The status only settles after extractDocument resolves, and the
     // backend already awaited loading-task disposal by then.
-    if (state.extractKey?.courseId === courseId && state.extractKey?.fileName === fileName) {
-      state.extractKey = null;
+    state.extractKey = null;
+    try {
+      if (visible()) invalidateSearch();
+      const current = currentRow();
+      if (current) {
+        await refreshExtractionList(current.entry, current.li);
+        if (settledStatus !== null && sameExtractionVersion(entry, current.entry) && isCurrentExtractionRow(current.entry, current.li)) {
+          if (needsRetry || !current.emptyExtraction) setEntryStatus(current.li, settledStatus);
+          if (needsRetry) current.li.querySelector('.extract-start').textContent = t('Retry extraction');
+        }
+      }
+      if (visible()) await refreshStudyPlan(courseId);
+      if (visible()) {
+        renderIndexCoverage();
+        await refreshStudyHistory(courseId);
+      }
+    } finally {
+      state.extractAbort = null;
     }
-    state.extractAbort = null;
-    if (courseId === state.courseId) invalidateSearch();
-    const current = state.extractionRows.get(fileName);
-    if (courseId === state.courseId && current) {
-      await refreshExtractionList(current.entry, current.li);
-      if (settledStatus !== null && current.entry.activeHash === hash && isCurrentExtractionRow(current.entry, current.li)
-          && !runningHashFor(current.entry)) setEntryStatus(current.li, settledStatus);
+  }
+}
+
+async function onRemoveMaterial(entry, li) {
+  const key = materialKey(entry);
+  if (!isCurrentExtractionRow(entry, li)) return;
+  const course = state.courses.find(({ id }) => id === entry.courseId);
+  const message = t('Remove “{material}” and all its local versions from “{course}”? The original disk files are kept.')
+    .replace(/\{(material|course)\}/g, (_, field) => field === 'material' ? entry.fileName : courseLabel(course));
+  if (!globalThis.confirm(message)) return;
+  state.removing.add(key);
+  state.extractionQueue.delete(key);
+  if (runningExtractionFor(entry)) {
+    state.extractKey.removed = true;
+    state.extractAbort.abort();
+  }
+  try {
+    await removeMaterial(state.backend, entry.courseId, entry.fileName);
+    if (entry.courseId !== state.courseId) return;
+    await refreshLibrary();
+    await refreshCandidates();
+    for (const draft of state.studyDrafts.keys()) {
+      const [courseId, fileName] = JSON.parse(draft);
+      if (courseId === entry.courseId && fileName === entry.fileName) state.studyDrafts.delete(draft);
     }
-    if (courseId === state.courseId) await refreshStudyPlan(courseId);
-    if (courseId === state.courseId) renderIndexCoverage();
+    if (els.app.dataset.view === 'import') $('import-heading').focus?.();
+  } catch (error) {
+    state.removing.delete(key);
+    if (entry.courseId === state.courseId) {
+      showError(`${t('Could not remove material')} ${error.message}`);
+      if (isCurrentExtractionRow(entry, li)) renderExtractionControls(entry, li);
+    }
+  } finally {
+    state.removing.delete(key);
+    await drainExtractionQueue();
   }
 }
 
 function onCancelExtraction(entry, li) {
   if (!state.extractAbort || !isCurrentExtractionRow(entry, li)) return;
   const targetHash = li.querySelector('.extract-cancel').dataset.hash;
-  if (!targetHash || targetHash !== runningHashFor(entry)) return;
+  if (!targetHash || targetHash !== runningExtractionFor(entry)?.activeHash) return;
   state.extractAbort.abort();
   setEntryStatus(li, 'Cancelling\u2026 waiting for the loader to release.');
 }
@@ -833,6 +983,8 @@ async function downloadOriginal({ courseId, fileName }, hash = null, isCurrent =
 // still be opened after the active version switched: the reference
 // keeps its own immutable hash.
 async function toggleVersions(li, entry, toggle) {
+  const isCurrent = () => isCurrentExtractionRow(entry, li);
+  if (!isCurrent()) return;
   if (entry.courseId !== state.courseId) return;
   clearError();
   const listEl = li.querySelector('.version-list');
@@ -843,13 +995,13 @@ async function toggleVersions(li, entry, toggle) {
   try {
     versions = await listVersions(state.backend, entry.courseId, entry.fileName);
   } catch (error) {
-    if (entry.courseId !== state.courseId || listEl.hidden) return;
+    if (!isCurrent() || listEl.hidden) return;
     listEl.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
     showError(`Could not retrieve versions: ${error.message}`);
     return;
   }
-  if (entry.courseId !== state.courseId || listEl.hidden) return;
+  if (!isCurrent() || listEl.hidden) return;
   listEl.replaceChildren();
   for (const v of versions) {
     const active = v.hash === entry.activeHash;
@@ -858,7 +1010,7 @@ async function toggleVersions(li, entry, toggle) {
     liV.innerHTML = `
       <span class="version-meta">${t(active ? 'active' : 'kept')} &middot; ${v.hash.slice(0, 12)} &middot; ${fmtBytes(v.size)}</span>
       <button type="button" class="secondary" data-hash="${v.hash}">${t('Get this version')}</button>`;
-    liV.querySelector('button').addEventListener('click', () => downloadOriginal(entry, v.hash));
+    liV.querySelector('button').addEventListener('click', () => downloadOriginal(entry, v.hash, isCurrent));
     listEl.append(liV);
   }
 }
@@ -867,9 +1019,14 @@ function renderPending() {
   els.pendingFiles.replaceChildren();
   const busy = Boolean(state.importAbort);
   const ready = state.pending.some(({ status }) => status === 'ready');
-  els.fileInput.disabled = els.folderInput.disabled = busy || !state.courseId;
+  const hasDestination = els.importCourse.value === NEW_COURSE
+    ? Boolean(els.importName.value?.trim()) : Boolean(els.importCourse.value);
+  els.fileInput.disabled = els.folderInput.disabled = busy;
+  els.importDestination.hidden = !ready && !busy;
+  els.importCourse.disabled = els.importName.disabled = busy;
+  els.importNameLabel.hidden = els.importCourse.value !== NEW_COURSE;
   els.pendingFiles.hidden = state.pending.length === 0;
-  els.importConfirm.disabled = !state.courseId || busy || !ready;
+  els.importConfirm.disabled = !hasDestination || busy || !ready;
   els.importCancel.hidden = !busy && !ready;
   els.importRetry.hidden = busy || !state.pending.some(canRetryImport);
   if (!state.pending.length) return;
@@ -888,7 +1045,7 @@ const importStates = {
 const canRetryImport = ({ status }) => ['readFailed', 'saveFailed', 'cancelled'].includes(status);
 
 function queueFiles(files) {
-  if (!state.courseId || state.importAbort || !files?.length) return;
+  if (!state.backend || state.importAbort || !files?.length) return;
   clearError();
   setStatus('');
   let eligible = 0;
@@ -896,6 +1053,8 @@ function queueFiles(files) {
     const status = !kindForFileName(file.name) ? 'skipped' : ++eligible > MAX_BATCH ? 'limit' : 'ready';
     return { file: status === 'ready' ? file : null, label: file.webkitRelativePath || file.name, size: file.size ?? 0, status };
   });
+  renderImportCourses('');
+  els.importName.value = suggestCourseName(state.pending.filter(({ file }) => file).map(({ file }) => file));
   els.fileInput.value = els.folderInput.value = '';
   renderPending();
 }
@@ -919,10 +1078,12 @@ async function readImportFile(file, signal) {
 }
 
 async function onConfirmImport() {
-  const courseId = state.courseId;
+  const target = els.importCourse.value;
+  const newCourseName = target === NEW_COURSE ? els.importName.value.trim() : undefined;
   const queue = state.pending;
   const batch = queue.filter(({ status }) => status === 'ready');
-  if (!courseId || !batch.length || state.importAbort) return;
+  if (!batch.length || state.importAbort || (target === NEW_COURSE
+    ? !newCourseName || newCourseName.length > 255 : !state.courses.some(({ id }) => id === target))) return;
   clearError();
   invalidateSearch();
   const controller = new AbortController();
@@ -931,7 +1092,7 @@ async function onConfirmImport() {
   const redraw = () => { if (state.pending === queue) renderPending(); };
   const prepared = [];
   const files = [];
-  let saved = false;
+  let result;
   try {
     for (const [index, item] of batch.entries()) {
       signal.throwIfAborted();
@@ -951,8 +1112,7 @@ async function onConfirmImport() {
     }
     redraw();
     if (files.length) {
-      const result = await importFiles(state.backend, courseId, files, { signal });
-      saved = true;
+      result = await importFiles(state.backend, target === NEW_COURSE ? null : target, files, { signal, newCourseName });
       for (const [index, item] of prepared.entries()) {
         item.status = result.fileStatuses[index];
         item.file = null;
@@ -972,13 +1132,25 @@ async function onConfirmImport() {
     state.importAbort = null;
     renderPending();
   }
-  if (saved && courseId === state.courseId && !els.app.hidden) {
+  if (result && !els.app.hidden) {
+    const { courseId } = result;
+    for (const { fileName, hash, activeHash, instanceId } of [...result.imported, ...result.reused]) {
+      if (hash === activeHash) queueExtraction({ courseId, fileName, activeHash, instanceId });
+    }
     try {
-      await refreshLibrary();
-      await refreshCandidates();
+      if (newCourseName) await refreshCourses();
+      if (queue === state.pending) {
+        state.courseId = courseId;
+        els.courseSelect.value = courseId;
+        renderImportCourses(courseId);
+        renderPending();
+        await refreshLibrary();
+        await refreshCandidates();
+      }
     } catch (error) {
       if (courseId === state.courseId) showError(error.message);
     }
+    await drainExtractionQueue();
   }
 }
 
@@ -995,6 +1167,7 @@ function onCancelImport() {
 function resetImportQueue() {
   state.importAbort?.abort();
   state.pending = [];
+  renderImportCourses('');
   setStatus('');
   renderPending();
 }
@@ -1041,37 +1214,21 @@ async function onCandidateDecision({ courseId, fileName, hash }, activate) {
   if (courseId !== state.courseId) return;
   clearError();
   try {
-    await applyCandidate(state.backend, courseId, fileName, hash, { keepCurrent: !activate });
-    if (courseId !== state.courseId) return;
+    const updated = await applyCandidate(state.backend, courseId, fileName, hash, { keepCurrent: !activate });
+    if (activate) queueExtraction(updated);
+    if (courseId !== state.courseId) {
+      if (activate) await drainExtractionQueue();
+      return;
+    }
     if (activate) invalidateSearch();
     setStatus(activate
       ? `Active version for "${fileName}" is now ${hash.slice(0, 12)}. Old versions stay retrievable.`
       : `Kept current active version for "${fileName}". The candidate stays retrievable under Versions.`);
     await refreshCandidates();
     if (activate && courseId === state.courseId) await refreshLibrary();
+    if (activate) await drainExtractionQueue();
   } catch (error) {
     showError(`Could not save version decision: ${error.message}`);
-  }
-}
-
-async function onCourseSubmit(ev) {
-  ev.preventDefault();
-  clearError();
-  const name = els.courseName.value;
-  if (!name || !name.trim()) return;
-  try {
-    const { courseId } = await ensureCourse(state.backend, name);
-    const previousCourse = state.courseId;
-    els.courseName.value = '';
-    await refreshCourses();
-    state.courseId = courseId;
-    if (previousCourse !== courseId) resetImportQueue();
-    els.courseSelect.value = courseId;
-    await refreshLibrary();
-    await refreshCandidates();
-    renderPending();
-  } catch (error) {
-    showError(`Could not select/create course: ${error.message}`);
   }
 }
 
@@ -1107,6 +1264,7 @@ async function init() {
   try {
     state.backend = await createIndexedDBBackend({
       onVersionChange() {
+        state.extractionQueue.clear();
         state.extractAbort?.abort();
         resetImportQueue();
         invalidateSearch();
@@ -1117,8 +1275,10 @@ async function init() {
       },
     });
     await refreshCourses();
+    renderImportCourses();
     await refreshLibrary();
     await refreshCandidates();
+    if (!state.manualView) showView(state.studyReady ? 'study' : 'import');
     renderPending();
     els.app.hidden = false;
   } catch (error) {
@@ -1126,7 +1286,13 @@ async function init() {
   }
 }
 
-els.courseForm.addEventListener('submit', onCourseSubmit);
+showView('import');
+for (const [view, { button }] of Object.entries(views)) {
+  button.addEventListener('click', () => {
+    state.manualView = true;
+    showView(view);
+  });
+}
 els.courseSelect.addEventListener('change', onCourseSelectChange);
 els.searchForm.addEventListener('submit', onSearchSubmit);
 els.searchQuery.addEventListener('input', () => invalidateSearch());
@@ -1147,6 +1313,8 @@ els.importDrop.addEventListener('drop', (event) => {
   queueFiles(event.dataTransfer?.files);
 });
 els.importConfirm.addEventListener('click', onConfirmImport);
+els.importCourse.addEventListener('change', renderPending);
+els.importName.addEventListener('input', renderPending);
 els.importCancel.addEventListener('click', onCancelImport);
 els.importRetry.addEventListener('click', () => {
   if (state.importAbort) return;
@@ -1178,6 +1346,8 @@ els.language.addEventListener('change', async () => {
   if (!state.backend) return;
   try {
     await refreshCourses();
+    renderImportCourses();
+    renderPending();
     await refreshLibrary();
   } catch (error) {
     showError(error.message);

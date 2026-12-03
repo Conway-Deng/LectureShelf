@@ -156,11 +156,19 @@ function serializeExtraction(run, signal) {
     }),
   ]);
 }
-export async function readExtraction(backend, courseId, fileName, hash) {
-  const txn = backend.transaction(['extractions', 'pages'], {});
-  const record = await txn.get('extractions', extractionKeyFor(courseId, fileName, hash));
-  await txn.done;
-  return record ?? null;
+export async function readExtraction(backend, courseId, fileName, hash, instanceId) {
+  const stores = ['extractions', 'pages'];
+  if (instanceId !== undefined) stores.push('versions');
+  const txn = backend.transaction(stores, {});
+  try {
+    if (instanceId !== undefined) await requireVersionInstance(txn, versionKeyFor(courseId, fileName, hash), instanceId);
+    const record = await txn.get('extractions', extractionKeyFor(courseId, fileName, hash));
+    await txn.done;
+    return record ?? null;
+  } catch (error) {
+    await txn.abort?.();
+    throw error;
+  }
 }
 
 // Search and SourceRef resolution share this committed snapshot.
@@ -232,11 +240,10 @@ function validateBackend(backend) {
 
 // Fetch a version's original bytes through a read-only transaction.
 // The bytes handed out are always a private copy.
-async function readVersionBytes(backend, courseId, fileName, hash) {
+async function readVersionBytes(backend, courseId, fileName, hash, instanceId) {
   const txn = backend.transaction(['versions', 'blobs'], {});
   try {
-    const version = await txn.get('versions', versionKeyFor(courseId, fileName, hash));
-    if (!version) throw new Error(`unknown version: ${fileName} @ ${hash}`);
+    await requireVersionInstance(txn, versionKeyFor(courseId, fileName, hash), instanceId);
     const stored = await txn.get('blobs', blobKeyFor(courseId, hash));
     await txn.done;
     if (!(stored instanceof Uint8Array)) throw new Error(`original bytes missing: ${fileName}`);
@@ -247,9 +254,31 @@ async function readVersionBytes(backend, courseId, fileName, hash) {
   }
 }
 
+async function requireVersionInstance(txn, versionKey, instanceId) {
+  const version = await txn.get('versions', versionKey);
+  if (!version || (version.instanceId ?? null) !== instanceId) throw cancellationError();
+  return version;
+}
+
+async function readVersionInstance(backend, courseId, fileName, hash, instanceId) {
+  const txn = backend.transaction(['versions'], {});
+  const versionKey = versionKeyFor(courseId, fileName, hash);
+  try {
+    const version = instanceId === undefined
+      ? await txn.get('versions', versionKey)
+      : await requireVersionInstance(txn, versionKey, instanceId);
+    await txn.done;
+    if (!version) throw new Error(`unknown version: ${fileName} @ ${hash}`);
+    return version.instanceId ?? null;
+  } catch (error) {
+    await txn.abort?.();
+    throw error;
+  }
+}
+
 // TXT/MD: the whole file commits atomically (a text file cannot be
 // half-imported), cursor = number of lines committed.
-async function extractText(backend, courseId, fileName, hash, { signal } = {}) {
+async function extractText(backend, courseId, fileName, hash, { signal, instanceId }) {
   if (signal?.aborted) throw cancellationError();
   const txn = backend.transaction(
     ['courses', 'versions', 'entries', 'blobs', 'extractions', 'pages'],
@@ -257,8 +286,7 @@ async function extractText(backend, courseId, fileName, hash, { signal } = {}) {
   );
   const key = extractionKeyFor(courseId, fileName, hash);
   try {
-    const version = await txn.get('versions', versionKeyFor(courseId, fileName, hash));
-    if (!version) throw new Error(`unknown version: ${fileName} @ ${hash}`);
+    await requireVersionInstance(txn, versionKeyFor(courseId, fileName, hash), instanceId);
     const stored = await txn.get('blobs', blobKeyFor(courseId, hash));
     if (!(stored instanceof Uint8Array)) throw new Error(`original bytes missing: ${fileName}`);
     const original = new Uint8Array(stored); // private copy; stored bytes untouched
@@ -325,7 +353,7 @@ function abortAware(promise, signal, makeError = cancellationError) {
 // registerDisposal so that an abort during initialization (before
 // task.promise settles) still runs and awaits task.destroy().
 function extractPdf(backend, courseId, fileName, hash, {
-  signal, pdfjsFactory = null, pageSink = null, restart = false,
+  signal, expectedInstance, pdfjsFactory = null, pageSink = null, restart = false,
 }) {
   const key = extractionKeyFor(courseId, fileName, hash);
   let document = null;
@@ -358,9 +386,13 @@ function extractPdf(backend, courseId, fileName, hash, {
   const run = async () => {
     const loader = pdfjsFactory ?? loadPdfDocument;
     try {
+      const versionKey = versionKeyFor(courseId, fileName, hash);
+      const instanceId = await expectedInstance;
+      await readVersionInstance(backend, courseId, fileName, hash, instanceId);
+      if (signal?.aborted) throw cancellationError();
       document = await loader(courseId, fileName, hash, async () => {
         if (signal?.aborted) throw cancellationError();
-        return readVersionBytes(backend, courseId, fileName, hash);
+        return readVersionBytes(backend, courseId, fileName, hash, instanceId);
       }, { signal, registerDisposal });
       // Loader settled: disposal may already be registered through
       // registerDisposal above, or through the returned object.
@@ -368,12 +400,11 @@ function extractPdf(backend, courseId, fileName, hash, {
         dispose = document.dispose.bind(document);
       }
 
-      let existing = null;
-      if (!restart) existing = await readExtraction(backend, courseId, fileName, hash);
-      if (existing?.status === 'complete' && !restart) {
+      const existing = restart ? null : await readExtraction(backend, courseId, fileName, hash, instanceId);
+      if (existing?.status === 'complete') {
         return { record: existing, committed: 0, kind: 'pdf-page', resumed: true };
       }
-      const nextPageStart = restart ? 1 : existing?.nextPage ?? 1;
+      const nextPageStart = existing?.nextPage ?? 1;
 
       const checkAbort = () => {
         if (signal?.aborted) throw cancellationError(committed);
@@ -388,8 +419,9 @@ function extractPdf(backend, courseId, fileName, hash, {
         checkAbort();
         const ref = sourceRefFor(courseId, fileName, hash, 'pdf-page', nextPage, text);
         // Atomic: the page row and the resume cursor commit together.
-        const txn = backend.transaction(['extractions', 'pages'], { signal });
+        const txn = backend.transaction(['versions', 'extractions', 'pages'], { signal });
         try {
+          await requireVersionInstance(txn, versionKey, instanceId);
           await txn.put('extractions', key, {
             key,
             courseId,
@@ -419,7 +451,7 @@ function extractPdf(backend, courseId, fileName, hash, {
         if (pageSink) await pageSink({ number: nextPage, text, total });
       }
       return {
-        record: await readExtraction(backend, courseId, fileName, hash),
+        record: await readExtraction(backend, courseId, fileName, hash, instanceId),
         committed,
         kind: 'pdf-page',
       };
@@ -445,6 +477,7 @@ export async function extractDocument(
   hash,
   {
     signal,
+    instanceId,
     pdfjsFactory = null,
     pageSink = null,
     restart = false,
@@ -455,14 +488,22 @@ export async function extractDocument(
   if (kind === null) {
     throw new Error(`unsupported file type for extraction: ${fileName}`);
   }
+  if (signal?.aborted) throw cancellationError();
+  // Start the lookup before reserving the queue slot so it captures the
+  // submitted version while the previous extraction may still be running.
+  const expectedInstance = instanceId === undefined
+    ? readVersionInstance(backend, courseId, fileName, hash)
+    : Promise.resolve(instanceId);
+  // The run consumes the result when its slot starts. It may be cancelled first.
+  expectedInstance.catch(() => {});
   if (kind === 'text-line') {
     return serializeExtraction(
-      () => extractText(backend, courseId, fileName, hash, { signal }),
+      async () => extractText(backend, courseId, fileName, hash, { signal, instanceId: await expectedInstance }),
       signal,
     );
   }
   return extractPdf(backend, courseId, fileName, hash, {
-    signal, pdfjsFactory, pageSink, restart,
+    signal, expectedInstance, pdfjsFactory, pageSink, restart,
   });
 }
 

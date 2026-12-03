@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBackend } from './backend/node-backend.mjs';
-import { applyCandidate, ensureCourse, getActiveBytes, getVersionBytes, importFiles } from '../src/shelf-import.mjs';
+import { applyCandidate, ensureCourse, getActiveBytes, getVersionBytes, importFiles, removeMaterial } from '../src/shelf-import.mjs';
 import { blobKeyFor, entryKeyFor, sha256Hex } from '../src/shelf-core.mjs';
 import {
   extractDocument,
@@ -27,6 +27,87 @@ const root = fs.realpathSync('.');
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const bytes = (s) => enc.encode(s);
+
+test('a PDF run cannot write after removal and immediate byte-identical reimport', { timeout: 5000 }, async () => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'PDF instance');
+  const file = { name: 'notes.pdf', bytes: bytes('stable fixture bytes') };
+  const { imported: [{ hash }] } = await importFiles(backend, courseId, [file]);
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const loader = (text) => async (_course, _name, _hash, getBytes) => {
+    assert.deepEqual(await getBytes(), file.bytes);
+    return {
+      numPages: async () => 1,
+      getPage: async () => ({ getText: async () => {
+        if (text === 'old result') {
+          started.resolve();
+          await resume.promise;
+        }
+        return text;
+      } }),
+    };
+  };
+  const oldRun = assert.rejects(extractDocument(backend, courseId, file.name, hash,
+    { pdfjsFactory: loader('old result') }), { name: 'ExtractionCancelled' });
+  try {
+    await started.promise;
+    await removeMaterial(backend, courseId, file.name);
+    const reimport = await importFiles(backend, courseId, [file]);
+    assert.equal(reimport.imported[0].hash, hash);
+  } finally {
+    resume.resolve();
+  }
+  await oldRun;
+  assert.deepEqual(await listExtractedPages(backend, courseId, file.name, hash), { record: null, pages: [] });
+  await extractDocument(backend, courseId, file.name, hash, { pdfjsFactory: loader('new result') });
+  assert.equal((await listExtractedPages(backend, courseId, file.name, hash)).pages[0].text, 'new result');
+});
+
+test('queued TXT extraction cannot index a byte-identical reimport', { timeout: 5000 }, async () => {
+  const { backend, courseId } = await setupCourse();
+  const pdf = await importBytes(backend, courseId, 'hold.pdf', bytes('PDF fixture'));
+  const name = 'notes.txt';
+  const original = bytes('One indexed line');
+  const old = await importBytes(backend, courseId, name, original);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const holding = extractDocument(backend, courseId, pdf.fileName, pdf.hash, {
+    pdfjsFactory: async () => ({
+      numPages: async () => 1,
+      getPage: async () => ({ async getText() {
+        started.resolve();
+        await release.promise;
+        return 'PDF page';
+      } }),
+    }),
+  });
+  await started.promise;
+
+  const queued = [undefined, old.instanceId].map((instanceId) =>
+    assert.rejects(extractDocument(backend, courseId, name, old.hash, { instanceId }), {
+      name: 'ExtractionCancelled',
+    }));
+  const settled = Promise.all(queued);
+  settled.catch(() => {});
+  let replacement;
+  try {
+    await removeMaterial(backend, courseId, name);
+    replacement = await importBytes(backend, courseId, name, original);
+    assert.equal(replacement.hash, old.hash);
+  } finally {
+    release.resolve();
+    await holding;
+  }
+
+  await settled;
+  assert.ok(replacement.instanceId);
+  assert.notEqual(replacement.instanceId, old.instanceId);
+  assert.deepEqual(await listExtractedPages(backend, courseId, name, old.hash), { record: null, pages: [] });
+  const result = await extractDocument(backend, courseId, name, replacement.hash, { instanceId: replacement.instanceId });
+  assert.equal(result.committed, 1);
+  assert.equal((await listExtractedPages(backend, courseId, name, replacement.hash)).pages[0].text, 'One indexed line');
+});
 
 // Node 24.18 ships Uint8Array.prototype.toHex behind --js-base-64;
 // the pinned pdf.js worker hashes originals with it. This minimal,

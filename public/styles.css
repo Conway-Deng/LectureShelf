@@ -39,9 +39,6 @@ body {
   word-break: break-all;
   opacity: 0.7;
 }
-.note {
-  opacity: 0.8;
-}
 .app:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(12rem, 0.8fr) minmax(0, 2fr) minmax(16rem, 1fr);
@@ -49,6 +46,26 @@ body {
   gap: 1rem;
   margin-top: 1.5rem;
 }
+.app[data-view="import"]:not([hidden]), .app[data-view="progress"]:not([hidden]) {
+  grid-template-columns: minmax(12rem, 0.8fr) minmax(0, 2fr);
+}
+.workspace-nav {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.workspace-nav button[aria-current="page"] { text-decoration: underline; text-underline-offset: 0.25em; }
+.workspace-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.app:not([data-view="study"]) :is(#chapter-nav, #tutor-panel) { display: none; }
 .workspace-header {
   display: flex;
   flex-wrap: wrap;
@@ -57,18 +74,20 @@ body {
   gap: 1rem;
 }
 .workspace-header h1 { margin: 0; }
-.workspace-column {
+.workspace-column:not([hidden]) {
   display: grid;
   align-content: start;
   gap: 1rem;
   min-width: 0;
 }
 .workspace-column .card, .tutor-drawer { overflow-wrap: anywhere; }
-.workspace-column input, .tutor-drawer input { max-width: 100%; box-sizing: border-box; }
+.workspace-column :is(input, select), .tutor-drawer input { max-width: 100%; box-sizing: border-box; }
 .chapters { padding-inline-start: 1rem; }
 .chapters li { margin: 0.35rem 0; }
 .chapters button { text-align: start; }
 input[type="file"] { width: 100%; margin-block-end: 0.75rem; }
+#import-destination label { display: block; margin-block: 0.5rem; }
+#import-destination label[hidden] { display: none; }
 #import-drop[data-dragging] { outline: 2px dashed var(--accent); outline-offset: -0.4rem; }
 .tutor-drawer summary { cursor: pointer; font-weight: 650; }
 .tutor-drawer[open] summary { margin-bottom: 0.85rem; }
@@ -81,7 +100,8 @@ label .consent-label { display: inline; }
   .mobile-tutor-open { display: inline-block; }
 }
 @media (max-width: 40rem) {
-  .app:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .app:not([hidden]), .app[data-view]:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .workspace-nav button { flex: 1 1 auto; }
   .tutor-drawer { position: sticky; bottom: 0; max-height: 65dvh; overflow: auto; }
 }
 .card {
@@ -115,7 +135,7 @@ input[type="text"], select, textarea {
   width: 100%;
   max-width: 24rem;
 }
-.course-form, .search-form:not([hidden]) {
+.search-form:not([hidden]) {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;

@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { createBackend } from './backend/node-backend.mjs';
-import { applyCandidate, ensureCourse, importFiles, listCourseEntries } from '../src/shelf-import.mjs';
+import { applyCandidate, ensureCourse, importFiles, listCourseEntries, listCourses, listVersions } from '../src/shelf-import.mjs';
 import * as extractApi from '../src/shelf-extract.mjs';
 import { tutorEvidenceAnswer, tutorResult } from '../src/shelf-tutor-contract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
@@ -191,7 +191,9 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) 
       children: [],
       dataset: {},
       setAttribute(name, value) { attributes.set(name, value); },
+      removeAttribute(name) { attributes.delete(name); },
       getAttribute(name) { return attributes.get(name); },
+      focus() { globalThis.document.activeElement = this; },
       addEventListener(name, handler) { this.handlers[name] = handler; },
       replaceChildren() { this.children = []; },
       append(...children) {
@@ -242,8 +244,11 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) 
   }
   const languageLabel = element('span');
   languageLabel.textContent = 'Language';
+  for (const [id, label] of [['nav-import', 'Import'], ['nav-study', 'Study Space'], ['nav-progress', 'Progress']]) {
+    get(id).textContent = label;
+  }
   globalThis.document = { getElementById: get, createElement: element, body: element(),
-    documentElement: element('html'), querySelectorAll: () => [languageLabel] };
+    documentElement: element('html'), querySelectorAll: () => [languageLabel, get('nav-import'), get('nav-study'), get('nav-progress')] };
   get('folder-input').webkitdirectory = true;
   globalThis.selectionTestBackend = backend;
   globalThis.selectionTestKindForFileName = extractApi.kindForFileName;
@@ -281,6 +286,12 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) 
   }
   assert.equal(app.hidden, false);
   return { get, downloads };
+}
+
+function chooseDestination(get, courseId, name = '') {
+  get('import-course').value = courseId ?? 'new';
+  get('import-name').value = name;
+  get('import-course').handlers.change();
 }
 
 // Release the backend lock before delaying the result delivered to the UI.
@@ -533,12 +544,13 @@ test('activating a replacement PDF can cancel the stalled old version and then e
     unblockPage.resolve();
     await run;
   }
-  assert.equal(releases, 1);
+  assert.equal(releases, 2, 'the cancelled loader and automatically indexed replacement are both disposed');
   const row = rowFor(list, fileName);
   assert.equal(row.querySelector('.extract-cancel').hidden, true);
   assert.equal(row.querySelector('.extract-start').disabled, false);
   const ref = { courseId, fileName, hash: oldHash, kind: 'pdf-page', number: 1 };
-  assert.deepEqual(pageItemsOf(row).map((item) => [item.dataset.hash, item.dataset.number]), [[oldHash, '1']]);
+  assert.deepEqual(pageItemsOf(row).filter((item) => item.dataset.hash === oldHash).map((item) => item.dataset.number), ['1']);
+  assert.equal(pageItemsOf(row).filter((item) => item.dataset.hash === candidates[0].hash).length, 3);
   assert.equal((await extractApi.resolveSourceRef(backend, ref)).text, EXPECTED_PDF_PAGES[0]);
   assert.equal(await extractApi.resolveSourceRef(backend, { ...ref, number: 2 }), null);
   const txt = rowFor(list, 'notes.txt');
@@ -740,6 +752,7 @@ test('picker, drop and folder queues read only after confirmation and preserve r
 
   input.files = [file('old.txt')];
   input.handlers.change();
+  chooseDestination(get, courseId);
   assert.equal(confirm.disabled, false);
   assert.equal(reads, 0);
   cancel.handlers.click();
@@ -764,6 +777,7 @@ test('picker, drop and folder queues read only after confirmation and preserve r
   get('import-drop').handlers.drop({
     preventDefault() {}, dataTransfer: { files: [file('latest.txt'), flaky, file('unsupported.zip')] },
   });
+  chooseDestination(get, courseId);
   assert.equal(reads, 0);
   const saving = confirm.handlers.click();
   assert.equal(confirm.disabled, true);
@@ -783,6 +797,7 @@ test('picker, drop and folder queues read only after confirmation and preserve r
   const slow = Promise.withResolvers();
   input.files = [file('slow.txt', () => slow.promise), file('unread.txt')];
   input.handlers.change();
+  chooseDestination(get, courseId);
   const cancelling = confirm.handlers.click();
   cancel.handlers.click();
   await cancelling;
@@ -797,6 +812,147 @@ test('picker, drop and folder queues read only after confirmation and preserve r
   assert.equal(reads, 5);
   assert.deepEqual(await listCourseEntries(backend, otherCourse), []);
   assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['flaky.txt', 'latest.txt']);
+});
+
+test('empty workspace previews metadata, names new courses explicitly and restores the next action', async (t) => {
+  const backend = await createBackend();
+  const { get } = await openApp(t, backend);
+  const input = get('file-input');
+  let reads = 0;
+  const folder = get('folder-input');
+  const file = (name, webkitRelativePath, fail = false) => ({
+    name, webkitRelativePath,
+    async arrayBuffer() {
+      reads++;
+      if (fail) throw new Error('read fixture failed');
+      return bytesOf('# Matrix methods\nA characteristic polynomial').buffer;
+    },
+  });
+  assert.equal(get('app').dataset.view, 'import');
+  assert.equal(get('nav-import').getAttribute('aria-current'), 'page');
+  assert.equal(get('nav-study').textContent, 'Study Space');
+  assert.equal(input.disabled, false);
+  input.files = [file('Week 1.pdf')];
+  input.handlers.change();
+  assert.equal(get('import-name').value, '');
+  assert.equal(get('import-confirm').disabled, true);
+  folder.files = [file('Linear Algebra - Week 1.md', 'Math cohort/week1/notes.md', true)];
+  folder.handlers.change();
+  assert.equal(get('import-name').value, 'Math cohort');
+  assert.equal(reads, 0);
+  assert.deepEqual(await listCourses(backend), []);
+  await get('import-confirm').click();
+  assert.equal(reads, 1);
+  assert.deepEqual(await listCourses(backend), []);
+
+  input.files = [file('Linear Algebra - Week 1.md'), file('Linear Algebra - Week 2.md')];
+  input.handlers.change();
+  assert.equal(get('import-name').value, 'Linear Algebra');
+  assert.equal(reads, 1);
+  chooseDestination(get, null, 'Linear Algebra edited');
+  await get('import-confirm').click();
+  const [course] = await listCourses(backend);
+  assert.equal(course.name, 'Linear Algebra edited');
+  assert.equal(get('study-outline').children.length, 2);
+
+  const reopened = (await openApp(t, backend)).get;
+  assert.equal(reopened('app').dataset.view, 'study');
+  assert.equal(reopened('study-view').hidden, false);
+  reopened('nav-progress').focus();
+  reopened('nav-progress').click();
+  assert.equal(reopened('nav-study').getAttribute('aria-current'), undefined);
+  for (const [language, labels] of [['ms', ['Import', 'Ruang Belajar', 'Kemajuan']], ['zh', ['导入', '学习空间', '学习进度']]]) {
+    reopened('workspace-language').value = language;
+    await reopened('workspace-language').handlers.change();
+    assert.deepEqual(['import', 'study', 'progress'].map((view) => reopened(`nav-${view}`).textContent), labels);
+    assert.equal(reopened('nav-progress').getAttribute('aria-current'), 'page');
+    assert.equal(reopened('progress-view').hidden, false);
+    assert.equal(document.activeElement, reopened('nav-progress'));
+  }
+});
+
+test('confirmed imports retry failed extraction and keep the original available', async (t) => {
+  const backend = await createBackend();
+  const { get, downloads } = await openApp(t, backend);
+  const original = bytesOf('An eigenvector preserves its direction.');
+  get('file-input').files = [{ name: 'notes.txt', arrayBuffer: async () => original.buffer }];
+  get('file-input').handlers.change();
+  chooseDestination(get, null, 'Study notes');
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  globalThis.selectionTestExtractDocument = async () => {
+    started.resolve();
+    await gate.promise;
+    throw new Error('test extraction fault');
+  };
+  const confirming = get('import-confirm').click();
+  await started.promise;
+  const row = rowFor(get('entry-list'), 'notes.txt');
+  assert.equal(row.querySelector('.extract-start').textContent, 'Extracting…');
+  gate.resolve();
+  await confirming;
+  assert.equal(row.querySelector('.extract-start').textContent, 'Retry extraction');
+  await row.querySelector('.download').click();
+  assert.deepEqual(new Uint8Array(await downloads[0].blob.arrayBuffer()), original);
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  await row.querySelector('.extract-start').click();
+  assert.equal(get('study-outline').children.length, 1);
+});
+
+test('removing and reimporting queued material indexes the new instance alongside other imports', { timeout: 5000 }, async (t) => {
+  const backend = await createBackend();
+  const { get } = await openApp(t, backend);
+  const fixture = bytesOf('Material content for the course');
+  const started = Promise.withResolvers();
+  const pendingPage = Promise.withResolvers();
+  const runs = [];
+  let replacement;
+  let pdfSignal;
+  globalThis.selectionTestExtractDocument = (db, course, fileName, hash, options) => {
+    runs.push({ fileName, instanceId: options.instanceId });
+    if (fileName !== 'first.pdf') return realExtractDocument(db, course, fileName, hash, options);
+    pdfSignal = options.signal;
+    return extractApi.extractDocument(db, course, fileName, hash, {
+      ...options, pdfjsFactory: async () => ({
+        numPages: async () => 1,
+        getPage: async () => ({ getText() { started.resolve(); return pendingPage.promise; } }),
+      }),
+    });
+  };
+  Object.defineProperty(globalThis, 'confirm', { configurable: true, value: () => true });
+  t.after(() => { delete globalThis.confirm; });
+  const input = get('file-input');
+  input.files = ['first.pdf', 'queued.txt', 'retained.txt'].map((name) => ({ name, arrayBuffer: async () => fixture.buffer }));
+  input.handlers.change();
+  chooseDestination(get, null, 'Queue removal');
+  const confirming = get('import-confirm').click();
+  try {
+    await started.promise;
+    const [{ id: courseId }] = await listCourses(backend);
+    const row = (name) => rowFor(get('entry-list'), name);
+    assert.equal(row('queued.txt').querySelector('.extract-start').textContent, 'Queued for indexing');
+    const [removed] = await listVersions(backend, courseId, 'queued.txt');
+    await row('queued.txt').querySelector('.remove-material').click();
+    assert.equal(pdfSignal.aborted, false);
+    input.files = [{ name: 'queued.txt', arrayBuffer: async () => fixture.buffer }];
+    input.handlers.change();
+    chooseDestination(get, courseId);
+    await get('import-confirm').click();
+    [replacement] = await listVersions(backend, courseId, 'queued.txt');
+    assert.equal(replacement.hash, removed.hash);
+    assert.notEqual(replacement.instanceId, removed.instanceId);
+    assert.equal(row('queued.txt').querySelector('.extract-start').textContent, 'Queued for indexing');
+    await row('first.pdf').querySelector('.remove-material').click();
+    assert.equal(pdfSignal.aborted, true);
+  } finally {
+    pendingPage.resolve('unexpected old text');
+    await confirming;
+  }
+  assert.deepEqual(runs.map(({ fileName }) => fileName), ['first.pdf', 'retained.txt', 'queued.txt']);
+  assert.equal(runs[2].instanceId, replacement.instanceId);
+  assert.deepEqual(rowsOf(get('entry-list')).map(({ dataset }) => dataset.fileName), ['queued.txt', 'retained.txt']);
+  assert.equal(pageItemsOf(rowFor(get('entry-list'), 'queued.txt')).length, 1);
+  assert.equal(get('study-outline').children.length, 2);
 });
 
 // A2 regression: refreshStudyPlan reads every open draft before
@@ -815,25 +971,14 @@ Body line for the draft exercise.
 ## Second source heading
 Another independent exercise.`);
   const app = await openApp(t, backend);
-  app.get('course-name').value = 'A2 Draft course';
-  await app.get('course-form').handlers.submit(event);
-  const courseId = app.get('course-select').value;
   const input = app.get('file-input');
   input.files = [{ name: fileName, arrayBuffer: async () => bytes.buffer }];
   await input.handlers.change();
+  chooseDestination(app.get, null, 'A2 Draft course');
   await app.get('import-confirm').handlers.click();
+  const courseId = app.get('course-select').value;
   const row = rowFor(app.get('entry-list'), fileName);
   assert.ok(row, 'the imported file renders a course material row');
-
-  // No steps exist before extraction, so there is no textarea yet.
-  assert.equal(app.get('study-outline').children.length, 0);
-
-  // Extraction finishing redraws the outline while a draft is being typed:
-  // start extraction, then type into the (not yet rendered) plan is not
-  // possible, so instead simulate the exact refresh path the user hits in
-  // practice: a draft exists after the first render and refreshStudyPlan
-  // runs again (e.g. a resumed extraction committing or a second pass).
-  await row.querySelector('.extract-start').click();
 
   const outline = app.get('study-outline');
   const steps = outline.children[0].children[1].children;
@@ -887,6 +1032,7 @@ Another body line.`);
   const importInput = app.get('file-input');
   importInput.files = [{ name: 'second-import.md', arrayBuffer: async () => secondBytes.buffer }];
   await importInput.handlers.change();
+  chooseDestination(app.get, courseId);
   await app.get('import-confirm').handlers.click();
   assert.ok(rowFor(app.get('entry-list'), 'second-import.md'), 'the second file renders a row');
   const afterImportSteps = app.get('study-outline').children[0].children[1].children;
@@ -952,18 +1098,15 @@ test('a new local course can import, search, study and restore append-only answe
   const replacement = bytesOf('# Revised Quartz\nA replacement for the original passage.');
   const other = await ensureCourse(backend, 'Z Other course');
   const first = await openApp(t, backend);
-  first.get('course-name').value = 'A Synthetic lab';
-  await first.get('course-form').handlers.submit(event);
-  const courseId = first.get('course-select').value;
-  const upload = async (app, bytes) => {
+  const upload = async (app, bytes, courseId) => {
     const input = app.get('file-input');
     input.files = [{ name: fileName, arrayBuffer: async () => bytes.buffer }];
     await input.handlers.change();
+    chooseDestination(app.get, courseId, 'A Synthetic lab');
     await app.get('import-confirm').handlers.click();
   };
   await upload(first, original);
-  assert.match(first.get('study-status').textContent, /Extract a course material/);
-  await rowFor(first.get('entry-list'), fileName).querySelector('.extract-start').click();
+  const courseId = first.get('course-select').value;
 
   first.get('search-mode').value = 'literal';
   first.get('search-query').value = 'Quartz responds';
@@ -1022,10 +1165,9 @@ test('a new local course can import, search, study and restore append-only answe
   await select.handlers.change();
   assert.equal(history.children.length, 2);
 
-  await upload(second, replacement);
+  await upload(second, replacement, courseId);
+  assert.equal((await listCourseEntries(backend, courseId))[0].activeHash, refDetail.dataset.hash);
   await second.get('candidate-list').children[0].querySelectorAll('button')[0].click();
-  assert.equal(second.get('study-outline').children.length, 0);
-  await rowFor(second.get('entry-list'), fileName).querySelector('.extract-start').click();
   assert.match(second.get('study-outline').children[0].children[1].children[0].children[0].textContent, /Revised Quartz/);
   const [oldLocation, , , , oldOpen, oldDownload] = history.children[0].children;
   await oldOpen.click();
@@ -1033,6 +1175,28 @@ test('a new local course can import, search, study and restore append-only answe
   assert.ok(oldLocation.children[0].textContent.endsWith(passage));
   await oldDownload.click();
   assert.deepEqual(new Uint8Array(await second.downloads[0].blob.arrayBuffer()), original);
+
+  const remove = rowFor(second.get('entry-list'), fileName).querySelector('.remove-material');
+  let accept = false;
+  Object.defineProperty(globalThis, 'confirm', { configurable: true, value(message) {
+    assert.match(message, /field-notes\.md.*all its local versions.*A Synthetic lab.*original disk files/);
+    return accept;
+  } });
+  t.after(() => { delete globalThis.confirm; });
+  await remove.click();
+  assert.equal((await listCourseEntries(backend, courseId)).length, 1);
+  accept = true;
+  await remove.click();
+  assert.equal(second.get('study-outline').children.length, 0);
+  assert.equal(second.get('local-chapters').children.length, 0);
+  assert.equal(second.get('search-results').children.length, 0);
+  assert.equal(second.get('search').hidden, true);
+  assert.equal(history.children.length, 2);
+  assert.ok(history.children.every((item) => item.children.at(-1).textContent === 'Source unavailable in this course'));
+  const afterRemoval = (await openApp(t, backend)).get;
+  assert.equal(afterRemoval('app').dataset.view, 'import');
+  assert.equal(afterRemoval('entry-list').children.length, 0);
+  assert.equal(afterRemoval('study-history').children.length, 2);
 });
 
 test('a selected chapter opens its original and supports localized mock loading, failure and recovery', async (t) => {
@@ -1146,21 +1310,14 @@ test('a selected chapter opens its original and supports localized mock loading,
 test('saving A directly after extracting B preserves the answer and its original reference', async (t) => {
   const backend = await createBackend();
   const event = { preventDefault() {} };
-  const { get } = await openApp(t, backend);
-  get('course-name').value = 'A3 Study course';
-  await get('course-form').handlers.submit(event);
-  const courseId = get('course-select').value;
+  const { courseId } = await ensureCourse(backend, 'A3 Study course');
   const aName = 'a-notes.md';
   const bName = 'b-notes.md';
   const passage = 'A original target line';
   const aBytes = bytesOf(`# A original heading\n${passage}`);
   const bBytes = bytesOf('# B original heading\nB original target line');
-  const input = get('file-input');
-  input.files = [[aName, aBytes], [bName, bBytes]].map(([name, bytes]) => ({
-    name, arrayBuffer: async () => bytes.buffer,
-  }));
-  await input.handlers.change();
-  await get('import-confirm').handlers.click();
+  await importFiles(backend, courseId, [{ name: aName, bytes: aBytes }, { name: bName, bytes: bBytes }]);
+  const { get } = await openApp(t, backend);
 
   const extract = (name) => rowFor(get('entry-list'), name).querySelector('.extract-start').click();
   const studyFile = (name) => get('study-outline').children.find((file) => file.children[0].textContent === name);

@@ -109,6 +109,7 @@ export async function createIndexedDBBackend({ dbName = 'lectureshelf', version 
         _internal: { tx },
         get: (store, key) => wrap(tx.objectStore(store).get(key)),
         put: (store, key, value) => wrap(tx.objectStore(store).put(value, key)),
+        delete: (store, key) => wrap(tx.objectStore(store).delete(key)),
         // Cursor walk so listing APIs work on both backends. The caller
         // filters results by scope (courseId) because keys are composite.
         getAll: (store) =>

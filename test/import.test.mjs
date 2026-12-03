@@ -11,11 +11,14 @@ import {
   getActiveBytes,
   getVersionBytes,
   importFiles,
+  listCourses,
   listCourseEntries,
   listPendingCandidates,
   listVersions,
+  removeMaterial,
 } from '../src/shelf-import.mjs';
 import { blobKeyFor, entryKeyFor, sha256Hex } from '../src/shelf-core.mjs';
+import { extractDocument, listExtractedPages } from '../src/shelf-extract.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -26,6 +29,66 @@ async function setup(courseName = 'Biology 101') {
   const { courseId } = await ensureCourse(backend, courseName);
   return { backend, courseId };
 }
+
+test('a new course commits with its first originals and uses a distinct ID even for the same name', async () => {
+  const files = [{ name: 'notes.txt', bytes: bytes('new notes') }];
+  const backend = await createBackend({ injectFailure() {}, failAfterPuts: 2 });
+  await assert.rejects(importFiles(backend, null, files, { newCourseName: 'Course' }), /injected failure/);
+  assert.deepEqual(await listCourses(backend), []);
+  backend.setFailAfterPuts(100);
+  const first = await importFiles(backend, null, files, { newCourseName: 'Course' });
+  const second = await importFiles(backend, null, files, { newCourseName: 'Course' });
+  assert.notEqual(first.courseId, second.courseId);
+  assert.equal((await listCourses(backend)).length, 2);
+  await importFiles(backend, second.courseId, [{ name: 'other.txt', bytes: bytes('other notes') }]);
+  assert.equal((await listCourseEntries(backend, first.courseId)).length, 1);
+  assert.equal((await listCourseEntries(backend, second.courseId)).length, 2);
+});
+
+test('removal rolls back together and reclaims only the course blobs that lost their last reference', async (t) => {
+  const { backend, courseId } = await setup();
+  const { courseId: otherId } = await ensureCourse(backend, 'Other course');
+  const original = bytes('shared original');
+  const candidate = bytes('replacement');
+  const removedFile = 'remove.txt';
+  const keptFile = 'keep.txt';
+  const { imported: [active], candidates: [pending] } = await importFiles(backend, courseId, [
+    { name: removedFile, bytes: original }, { name: removedFile, bytes: candidate }, { name: keptFile, bytes: original },
+  ]);
+  await importFiles(backend, otherId, [{ name: removedFile, bytes: original }]);
+  for (const ref of [active, pending]) await extractDocument(backend, courseId, removedFile, ref.hash);
+  await extractDocument(backend, otherId, removedFile, active.hash);
+
+  const transaction = backend.transaction.bind(backend);
+  t.mock.method(backend, 'transaction', (...args) => {
+    const txn = transaction(...args);
+    const remove = txn.delete.bind(txn);
+    txn.delete = async (store, key) => {
+      await remove(store, key);
+      if (store === 'pages') throw new Error('injected delete failure');
+    };
+    return txn;
+  }, { times: 1 });
+  await assert.rejects(removeMaterial(backend, courseId, removedFile), /injected delete failure/);
+  assert.equal((await listVersions(backend, courseId, removedFile)).length, 2);
+  const snapshot = await listExtractedPages(backend, courseId, removedFile, pending.hash);
+  assert.equal(snapshot.pages[0].text, 'replacement');
+
+  assert.equal(await removeMaterial(backend, courseId, removedFile), true);
+  assert.equal(await removeMaterial(backend, courseId, removedFile), false);
+  assert.deepEqual(await listPendingCandidates(backend, courseId), []);
+  for (const ref of [active, pending]) {
+    await assert.rejects(getVersionBytes(backend, courseId, removedFile, ref.hash), /unknown version/);
+    assert.deepEqual(await listExtractedPages(backend, courseId, removedFile, ref.hash), { record: null, pages: [] });
+  }
+  assert.deepEqual(await getActiveBytes(backend, courseId, keptFile), original);
+  assert.deepEqual(await getActiveBytes(backend, otherId, removedFile), original);
+  assert.equal((await listExtractedPages(backend, otherId, removedFile, active.hash)).pages.length, 1);
+  const txn = backend.transaction(['blobs', 'pages'], {});
+  assert.equal(await txn.get('blobs', blobKeyFor(courseId, pending.hash)), undefined);
+  assert.deepEqual((await txn.getAll('pages')).map(({ courseId }) => courseId), [otherId]);
+  await txn.done;
+});
 
 test('batch import stores originals, dedupes identical bytes per course scope', async () => {
   const { backend, courseId } = await setup();

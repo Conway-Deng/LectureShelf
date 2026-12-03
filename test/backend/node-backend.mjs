@@ -27,6 +27,7 @@ export async function createBackend({ mode = 'node', injectFailure, failAfterPut
   const failureConfig = { afterPuts: failAfterPuts ?? Infinity };
   // committed: published state. staged: pending writes of the open txn.
   const committed = new Map(STORES.map((store) => [store, new Map()]));
+  const deleted = Symbol('deleted');
   let openTxn = null;
 
   const assertNoOpenTxn = (where) => {
@@ -67,7 +68,7 @@ export async function createBackend({ mode = 'node', injectFailure, failAfterPut
         },
         async get(store, key) {
           const overlay = staged.get(store);
-          if (overlay.has(key)) return overlay.get(key);
+          if (overlay.has(key)) return overlay.get(key) === deleted ? undefined : copyOut(overlay.get(key));
           return copyOut(committed.get(store).get(key));
         },
         async put(store, key, value) {
@@ -82,10 +83,16 @@ export async function createBackend({ mode = 'node', injectFailure, failAfterPut
           }
           return undefined;
         },
+        async delete(store, key) {
+          staged.get(store).set(key, deleted);
+        },
         async getAll(store) {
           const overlay = staged.get(store);
           const merged = new Map(committed.get(store));
-          for (const [key, value] of overlay) merged.set(key, value);
+          for (const [key, value] of overlay) {
+            if (value === deleted) merged.delete(key);
+            else merged.set(key, value);
+          }
           return Array.from(merged.values(), copyOut);
         },
         done: null,
@@ -97,7 +104,10 @@ export async function createBackend({ mode = 'node', injectFailure, failAfterPut
         if (outcome === 'commit') {
           for (const [store, overlay] of staged) {
             const target = committed.get(store);
-            for (const [key, value] of overlay) target.set(key, value);
+            for (const [key, value] of overlay) {
+              if (value === deleted) target.delete(key);
+              else target.set(key, value);
+            }
           }
           txn.doneResolve();
         } else {
@@ -107,7 +117,10 @@ export async function createBackend({ mode = 'node', injectFailure, failAfterPut
       }
       // Public abort: user cancellation or a caught error path.
       txn._internal.failureArmed = false;
-      txn.abort = (error) => settle('abort', error);
+      txn.abort = async (error) => {
+        settle('abort', error);
+        await txn.done.catch(() => {});
+      };
       let doneResolve;
       let doneReject;
       txn.done = new Promise((resolve, reject) => {
