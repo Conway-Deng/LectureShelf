@@ -35,12 +35,21 @@
         </label>
       </section>
       <nav class="card" id="chapter-nav" aria-labelledby="chapter-heading" hidden>
-        <h2 id="chapter-heading" data-copy>Chapters and concepts</h2>
-        <h3 data-copy>Local chapters</h3>
+        <h2 id="chapter-heading" data-copy>Course materials</h2>
+        <div class="study-switch" role="group" aria-label="Browse course materials">
+          <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-file-list" data-copy>Files</button>
+          <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>Topics</button>
+        </div>
+        <p id="study-coverage" class="status" role="status"></p>
+        <ul id="study-file-list" class="chapters"></ul>
+        <div id="study-topic-list" hidden>
+        <h3 data-copy>Provisional topics</h3>
+        <p id="study-topics-empty" data-copy>Index materials to see local chapters and concepts.</p>
         <ul id="local-chapters" class="chapters"></ul>
         <div id="mock-chapters-group" hidden>
           <h3 data-copy>Mock outline</h3>
           <ul id="mock-chapters" class="chapters"></ul>
+        </div>
         </div>
         <button id="open-tutor" class="secondary mobile-tutor-open" type="button" data-copy>Open course Tutor</button>
       </nav>
@@ -80,9 +89,15 @@
 
       <div id="study-view" class="workspace-column" hidden>
       <p id="study-empty" class="card" data-copy>Import and index materials to study with sources.</p>
+      <section id="original-reader" class="card original-reader" aria-labelledby="original-heading" hidden>
+        <h2 id="original-heading" tabindex="-1"></h2>
+        <p id="original-status" class="status" role="status"></p>
+        <div id="original-controls" class="study-switch"></div>
+        <div id="original-content"></div>
+      </section>
       <section id="concept" class="card" aria-labelledby="concept-heading" hidden>
-        <h2 id="concept-heading" data-copy>Selected concept</h2>
-        <p id="concept-empty" data-copy>Choose a chapter or concept from the course navigation.</p>
+        <h2 id="concept-heading" data-copy>Concept lesson</h2>
+        <p id="concept-empty" data-copy>Choose a file or topic from the course navigation.</p>
         <div id="concept-content"></div>
         <button id="concept-ask" type="button" class="secondary" hidden data-copy>Ask Tutor about this concept</button>
       </section>
@@ -114,9 +129,11 @@
       </section>
 
       <section id="study" class="card" aria-labelledby="study-heading" hidden>
-        <h2 id="study-heading" data-copy>Local study plan</h2>
+        <details id="study-practice">
+        <summary id="study-heading" data-copy>Local study plan</summary>
         <p id="study-status" class="status" role="status"></p>
         <ul id="study-outline" class="study-outline" aria-labelledby="study-heading"></ul>
+        </details>
       </section>
       </div>
       <section id="progress-view" class="card" aria-labelledby="progress-heading" hidden>
@@ -128,7 +145,8 @@
 
       <details id="tutor-panel" class="card tutor-drawer" hidden open>
         <summary><span id="tutor-heading" data-copy>Course Tutor</span><span id="tutor-mock-label" class="mock-label" data-copy>Local mock</span></summary>
-        <p id="tutor-static-fallback" hidden><a href="#study" data-copy>Open the local study plan</a></p>
+        <p id="tutor-context" class="hint" hidden></p>
+        <p id="tutor-static-fallback" hidden><a id="tutor-fallback-link" href="#study" data-copy>Open the local study plan</a></p>
         <form id="tutor-preview-form" class="search-form" hidden>
           <p class="hint" data-copy>This local mock uses matching excerpts from the active course.</p>
           <label>

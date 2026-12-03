@@ -1,7 +1,7 @@
-import { nowStamp } from './shelf-core.mjs';
+import { nowStamp, sha256Hex } from './shelf-core.mjs';
 import { resolveSourceRef } from './shelf-extract.mjs';
 import { validateBackend } from './shelf-import.mjs';
-import { loadCommittedPages, selectTargets } from './shelf-search.mjs';
+import { loadCommittedPages, refId, selectTargets } from './shelf-search.mjs';
 
 function headingFor({ ref, text }) {
   const [firstLine, nextLine] = text.trim().split('\n', 2);
@@ -20,7 +20,10 @@ export function studyLocation(ref) {
 
 export async function buildStudyPath(backend, courseId) {
   const { targets } = await selectTargets(backend, courseId);
-  const docs = await loadCommittedPages(backend, courseId, targets);
+  return studyPathFromDocs(await loadCommittedPages(backend, courseId, targets));
+}
+
+function studyPathFromDocs(docs) {
   const files = new Map();
   let section;
   for (const doc of docs) {
@@ -49,6 +52,75 @@ export async function buildStudyPath(backend, courseId) {
       prompt: `Read ${studyLocation(step.ref).toLowerCase()}. Explain its main idea in your own words and identify one detail from the source that supports your explanation.`,
     })),
   }));
+}
+
+const fileOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+const orderLabel = /\b(week|chapter|wk|ch)[\s._-]*(\d+)\b/i;
+
+function numberedFile(fileName) {
+  const match = fileName.replaceAll('_', ' ').match(orderLabel);
+  if (!match) return [2, 0];
+  return [/^w/i.test(match[1]) ? 0 : 1, Number(match[2])];
+}
+
+function compareFiles(a, b) {
+  const [groupA, numberA] = numberedFile(a.fileName);
+  const [groupB, numberB] = numberedFile(b.fileName);
+  return groupA - groupB || numberA - numberB || fileOrder.compare(a.fileName, b.fileName)
+    || (a.fileName < b.fileName ? -1 : Number(a.fileName > b.fileName));
+}
+
+function chaptersFromPath(path, docs) {
+  const passagesByFile = new Map();
+  for (const doc of docs) {
+    const fileName = doc.ref.fileName;
+    if (!passagesByFile.has(fileName)) passagesByFile.set(fileName, new Map());
+    passagesByFile.get(fileName).set(doc.ref.number, doc);
+  }
+
+  const chapters = [];
+  for (const { fileName, steps } of path) {
+    const passages = passagesByFile.get(fileName);
+    let chapter;
+    for (const step of steps) {
+      const first = passages.get(step.from);
+      const isChapterHeading = step.ref.kind === 'pdf-page'
+        ? /^(chapter|week)\s+\d+\b/i.test(headingFor(first) ?? '')
+        : /^#\s+\S/u.test(first.text.trimStart());
+      if (!chapter || isChapterHeading) {
+        chapter = { id: refId(first.ref), title: isChapterHeading ? step.title : fileName, concepts: [] };
+        chapters.push(chapter);
+      }
+      const representatives = [passages.get(step.ref.number)];
+      for (let number = step.ref.number + 1; number <= step.to && representatives.length < 3; number++) {
+        if (passages.has(number)) representatives.push(passages.get(number));
+      }
+      chapter.concepts.push({
+        ...step,
+        id: refId(step.ref),
+        title: step.title === fileName ? studyLocation(step.ref) : step.title,
+        passages: representatives,
+      });
+    }
+  }
+  return chapters;
+}
+
+export async function buildCourseMap(backend, courseId, previous = null) {
+  const { targets } = await selectTargets(backend, courseId);
+  const { docs, coverage: files } = await loadCommittedPages(backend, courseId, targets.sort(compareFiles), { withCoverage: true });
+  const passages = docs.filter(({ text }) => text.trim());
+  const materialRevision = await sha256Hex(new TextEncoder().encode(JSON.stringify(
+    [courseId, passages.map(({ id, text }) => [id, text])],
+  )));
+  const coverage = { total: files.length, indexed: 0, partial: 0, empty: 0, unindexed: 0 };
+  for (const { status } of files) coverage[status]++;
+
+  if (previous?.courseId === courseId && previous.materialRevision === materialRevision) {
+    return { ...previous, files, coverage };
+  }
+  const studyPath = studyPathFromDocs(passages);
+  return { courseId, files, chapters: chaptersFromPath(studyPath, passages), coverage, materialRevision, studyPath };
 }
 
 export async function appendAttempt(backend, courseId, { id, ref, prompt, answer }) {

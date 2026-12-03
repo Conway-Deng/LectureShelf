@@ -24,14 +24,17 @@ import {
   extractDocument,
   kindForFileName,
   listExtractedPages,
+  loadPdfDocument,
   resolveSourceRef,
+  splitTextLines,
 } from './shelf-extract.mjs';
 import {
   createSearchRequests,
   enhancedSearch,
+  refId,
   search as literalSearch,
 } from './shelf-search.mjs';
-import { appendAttempt, buildStudyPath, listAttempts } from './shelf-study.mjs';
+import { appendAttempt, buildCourseMap, listAttempts } from './shelf-study.mjs';
 import { setupTutor } from './shelf-tutor-ui.mjs';
 import { TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
 import { workspaceText } from './shelf-workspace-language.mjs';
@@ -71,6 +74,13 @@ const els = {
   studyHistoryStatus: $('study-history-status'),
   studyHistory: $('study-history'),
   chapterNav: $('chapter-nav'),
+  studyFiles: $('study-files'),
+  studyTopics: $('study-topics'),
+  studyFileList: $('study-file-list'),
+  studyTopicList: $('study-topic-list'),
+  studyTopicsEmpty: $('study-topics-empty'),
+  studyCoverage: $('study-coverage'),
+  studyPractice: $('study-practice'),
   localChapters: $('local-chapters'),
   mockChapters: $('mock-chapters'),
   mockChaptersGroup: $('mock-chapters-group'),
@@ -78,6 +88,12 @@ const els = {
   conceptEmpty: $('concept-empty'),
   conceptContent: $('concept-content'),
   conceptAsk: $('concept-ask'),
+  reader: $('original-reader'),
+  readerHeading: $('original-heading'),
+  readerStatus: $('original-status'),
+  readerControls: $('original-controls'),
+  readerContent: $('original-content'),
+  tutorContext: $('tutor-context'),
   indexCoverage: $('index-coverage'),
   language: $('workspace-language'),
   studyEmpty: $('study-empty'),
@@ -96,7 +112,12 @@ const state = {
   importAbort: null,
   language: 'en',
   selectedConcept: null,
-  conceptRequest: 0,
+  selection: null,
+  readerTarget: null,
+  workspaceCourse: null,
+  courseMap: null,
+  fileButtons: new Map(),
+  topicButtons: new Map(),
   // The UI queues active versions by material, and extraction serializes writes.
   extractAbort: null,
   extractKey: null,
@@ -206,13 +227,10 @@ async function refreshLibrary() {
   els.searchSection.hidden = true;
   state.extractionRows.clear();
   els.studyEmpty.hidden = Boolean(courseId);
-  state.studyReady = false;
   els.entryList.replaceChildren();
   els.library.hidden = true;
   els.indexCoverage.textContent = '';
-  resetConcept(courseId);
-  resetStudy(courseId);
-  resetTutor(courseId);
+  if (state.workspaceCourse !== courseId) resetStudyWorkspace(courseId);
   if (!courseId) return;
   const entries = await listCourseEntries(state.backend, courseId);
   if (request !== state.libraryRequest || courseId !== state.courseId) return;
@@ -300,48 +318,123 @@ function appendReferenceActions(item, ref, anchor, isCurrent) {
   item.append(open, original);
 }
 
-function resetConcept(courseId) {
-  state.conceptRequest++;
+function setStudyMode(mode) {
+  const files = mode === 'files';
+  els.studyFiles.setAttribute('aria-pressed', String(files));
+  els.studyTopics.setAttribute('aria-pressed', String(!files));
+  els.studyFileList.hidden = !files;
+  els.studyTopicList.hidden = files;
+}
+
+function markStudySelection() {
+  for (const [fileName, button] of state.fileButtons) {
+    const file = state.readerTarget;
+    const selected = file?.fileName === fileName && file.hash === button.dataset.hash;
+    button.setAttribute('aria-current', selected ? 'true' : 'false');
+  }
+  for (const [id, button] of state.topicButtons) {
+    const selected = !state.readerTarget && state.selectedConcept && refId(state.selectedConcept) === id;
+    button.setAttribute('aria-current', selected ? 'true' : 'false');
+  }
+}
+
+function clearStudySelection() {
+  state.selection?.abort();
+  state.selection = null;
+  state.readerTarget = null;
   state.selectedConcept = null;
-  els.chapterNav.hidden = !courseId;
-  els.localChapters.replaceChildren();
-  els.concept.hidden = !courseId;
+  els.reader.hidden = true;
+  els.readerControls.replaceChildren();
+  els.readerContent.replaceChildren();
+  els.concept.hidden = !state.workspaceCourse;
   els.conceptContent.replaceChildren();
   els.conceptEmpty.hidden = false;
   els.conceptAsk.hidden = true;
+  renderTutorContext();
+  markStudySelection();
 }
 
-function chapterButton(title, ref, isCurrent) {
+function renderTutorContext() {
+  const ref = state.selectedConcept;
+  els.tutorContext.hidden = !ref;
+  els.tutorContext.textContent = ref ? `${ref.fileName} · ${locationText(ref)}` : '';
+}
+
+function resetStudyWorkspace(courseId) {
+  state.workspaceCourse = courseId;
+  state.courseMap = null;
+  state.studyReady = false;
+  state.fileButtons.clear();
+  state.topicButtons.clear();
+  els.chapterNav.hidden = !courseId;
+  els.studyCoverage.textContent = '';
+  els.studyFileList.replaceChildren();
+  els.localChapters.replaceChildren();
+  els.studyTopicsEmpty.hidden = false;
+  els.studyPractice.open = false;
+  setStudyMode('files');
+  clearStudySelection();
+  resetStudy(courseId);
+  resetTutor(courseId);
+}
+
+function beginStudySelection({ keepAnswer = false } = {}) {
+  clearStudySelection();
+  changeTutorContext({ keepAnswer });
+  const controller = new AbortController();
+  state.selection = controller;
+  return controller.signal;
+}
+
+function workspaceButton(title, action) {
   const button = studyText('button', title);
   button.type = 'button';
   button.className = 'secondary';
-  button.addEventListener('click', async () => {
+  button.addEventListener('click', action);
+  return button;
+}
+
+function chapterButton(title, ref, isCurrent, passages = []) {
+  return workspaceButton(title, async () => {
     if (!isCurrent() || ref.courseId !== state.courseId) return;
-    const ticket = ++state.conceptRequest;
-    const active = () => ticket === state.conceptRequest && ref.courseId === state.courseId && isCurrent();
-    state.selectedConcept = null;
-    changeTutorContext();
-    els.conceptContent.replaceChildren();
-    els.conceptAsk.hidden = true;
-    els.conceptEmpty.hidden = false;
+    const signal = beginStudySelection();
+    const active = () => !signal.aborted && ref.courseId === state.courseId && isCurrent();
     try {
       const resolved = await resolveSourceRef(state.backend, ref);
-      if (!active() || !resolved) return;
-      state.selectedConcept = ref;
+      if (!active()) return;
+      if (!resolved) throw new Error('The original passage is unavailable.');
+      state.selectedConcept = resolved.ref;
+      renderTutorContext();
+      markStudySelection();
       els.conceptEmpty.hidden = true;
-      const excerpt = studyText('blockquote', resolved.text);
       const heading = studyText('h3', title);
-      const source = studyText('p', `${ref.fileName} · ${locationText(ref)}`);
       heading.tabIndex = -1;
-      els.conceptContent.append(heading, excerpt, source);
-      appendReferenceActions(els.conceptContent, ref, source, () => ref.courseId === state.courseId && ticket === state.conceptRequest);
+      els.conceptContent.append(heading);
+      for (const passage of [resolved, ...passages.slice(1)]) {
+        const source = studyText('p', `${passage.ref.fileName} · ${locationText(passage.ref)}`);
+        const excerpt = passage.text.length > 900 ? `${passage.text.slice(0, 900)}…` : passage.text;
+        els.conceptContent.append(studyText('blockquote', excerpt), source);
+        appendReferenceActions(els.conceptContent, passage.ref, source, active);
+      }
+      const exercise = () => {
+        const file = state.courseMap?.studyPath.find(({ fileName }) => fileName === ref.fileName);
+        const step = file?.steps.find(({ ref: source, from, to }) => source.hash === ref.hash
+          && ref.number >= from && ref.number <= to);
+        return step && state.studyForms.get(studyDraftKey(step.ref));
+      };
+      if (exercise()) {
+        els.conceptContent.append(workspaceButton(t('Open quiz'), () => {
+          if (!active()) return;
+          els.studyPractice.open = true;
+          exercise()?.answer.focus?.();
+        }));
+      }
       els.conceptAsk.hidden = $('tutor-preview-form').hidden;
       heading.focus?.();
     } catch (error) {
       if (active()) showError(error.message);
     }
   });
-  return button;
 }
 
 function renderMockChapters(outline, snapshot) {
@@ -529,32 +622,37 @@ async function refreshStudyPlan(courseId) {
   const request = ++state.studyPlanRequest;
   const isCurrent = () => request === state.studyPlanRequest && courseId === state.courseId;
   try {
-    const outline = await buildStudyPath(state.backend, courseId);
+    const previous = state.courseMap;
+    const map = await buildCourseMap(state.backend, courseId, previous);
     if (!isCurrent()) return;
-    state.studyReady = outline.length > 0;
+    state.courseMap = map;
+    state.studyReady = map.files.length > 0;
+    if (previous && previous.materialRevision !== map.materialRevision) resetTutor(courseId);
+    const reader = state.readerTarget;
+    const concept = !reader && state.selectedConcept;
+    if (reader && !map.files.some(({ fileName, hash }) => fileName === reader.fileName && (reader.pinned || hash === reader.hash))
+        || concept && !map.files.some(({ fileName, hash }) => fileName === concept.fileName && hash === concept.hash)) {
+      clearStudySelection();
+      changeTutorContext();
+    }
+    renderStudyFiles(map);
+    if (previous?.chapters !== map.chapters) renderStudyTopics(map);
+    markStudySelection();
     // Read the current drafts before any input box is replaced; each
     // rendered step below restores its own draft (renderStudyStep).
     collectStudyDrafts();
     els.studyOutline.replaceChildren();
-    els.localChapters.replaceChildren();
-    for (const { fileName, steps } of outline) {
+    for (const { fileName, steps } of map.studyPath) {
       const file = document.createElement('li');
       const plan = document.createElement('ol');
       plan.className = 'study-steps';
-      const chapters = document.createElement('li');
-      const links = document.createElement('ul');
-      chapters.append(studyText('strong', fileName), links);
       for (const step of steps) {
         plan.append(renderStudyStep(step, isCurrent));
-        const item = document.createElement('li');
-        item.append(chapterButton(step.title === fileName ? locationText(step.ref) : step.title, step.ref, isCurrent));
-        links.append(item);
       }
-      els.localChapters.append(chapters);
       file.append(studyText('h3', fileName), plan);
       els.studyOutline.append(file);
     }
-    els.studyStatus.textContent = outline.length
+    els.studyStatus.textContent = map.studyPath.length
       ? t('Work through the sections in order and compare each explanation with its source.')
       : t('Extract a course material to create a study plan.');
   } catch (error) {
@@ -562,10 +660,60 @@ async function refreshStudyPlan(courseId) {
       // Read the drafts out of the replaced textareas before the outline
       // is cleared, so a later successful reload can restore them.
       collectStudyDrafts();
+      state.courseMap = null;
+      state.studyReady = false;
+      state.fileButtons.clear();
+      state.topicButtons.clear();
+      clearStudySelection();
+      resetTutor(courseId);
       els.studyOutline.replaceChildren();
       els.localChapters.replaceChildren();
+      els.studyFileList.replaceChildren();
+      els.studyTopicsEmpty.hidden = false;
+      els.studyCoverage.textContent = 'Course coverage is unavailable.';
       els.studyStatus.textContent = `Could not load study plan. ${error.message}`;
     }
+  }
+}
+
+function renderStudyFiles({ files, coverage }) {
+  const labels = { indexed: 'Indexed', empty: 'Indexed without text', partial: 'Partial coverage', unindexed: 'Unindexed' };
+  const complete = coverage.indexed + coverage.empty;
+  els.studyCoverage.textContent = coverage.total
+    ? `${t(complete === coverage.total ? 'Index complete' : 'Partial coverage')} · ${complete}/${coverage.total} ${t('indexed files')}`
+    : t('No course files yet.');
+  els.studyFileList.replaceChildren();
+  state.fileButtons.clear();
+  for (const file of files) {
+    const item = document.createElement('li');
+    const button = workspaceButton(file.fileName, () => {
+      if (state.fileButtons.get(file.fileName) === button && file.courseId === state.courseId) return openOriginal(file);
+    });
+    button.dataset.hash = file.hash;
+    state.fileButtons.set(file.fileName, button);
+    const progress = file.total === null ? '' : ` · ${file.committed}/${file.total}`;
+    item.append(button, studyText('p', `${t(labels[file.status])}${progress}`));
+    els.studyFileList.append(item);
+  }
+}
+
+function renderStudyTopics({ chapters, courseId }) {
+  els.localChapters.replaceChildren();
+  state.topicButtons.clear();
+  els.studyTopicsEmpty.hidden = chapters.length > 0;
+  for (const chapter of chapters) {
+    const item = document.createElement('li');
+    const concepts = document.createElement('ol');
+    item.append(studyText('strong', chapter.title), concepts);
+    for (const { id, title, ref, passages } of chapter.concepts) {
+      const concept = document.createElement('li');
+      const active = () => courseId === state.courseId && state.topicButtons.has(id);
+      const button = chapterButton(title, ref, active, passages);
+      state.topicButtons.set(id, button);
+      concept.append(button);
+      concepts.append(concept);
+    }
+    els.localChapters.append(item);
   }
 }
 
@@ -925,32 +1073,146 @@ function onCancelExtraction(entry, li) {
 
 async function onOpenReference(ref, anchor, isCurrent = () => true) {
   if (!isCurrent() || ref.courseId !== state.courseId) return;
+  return openOriginal(ref, { ref, anchor, isCurrent });
+}
+
+async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurrent = () => true } = {}) {
+  if (courseId !== state.courseId || !isCurrent()) return;
   clearError();
+  const signal = beginStudySelection({ keepAnswer: Boolean(ref) });
+  const active = () => courseId === state.courseId && !signal.aborted;
+  const readerTarget = { courseId, fileName, hash, pinned: Boolean(ref) };
+  state.readerTarget = readerTarget;
+  markStudySelection();
+  state.manualView = true;
+  showView('study');
+  els.concept.hidden = true;
+  els.reader.hidden = false;
+  els.readerHeading.textContent = `${fileName} · ${hash.slice(0, 12)}`;
+  els.readerHeading.focus?.();
+  els.readerStatus.textContent = t('Loading original…');
+  els.readerControls.append(workspaceButton(t('Download original'), () => downloadOriginal({ courseId, fileName }, hash, active)));
+  const getBytes = () => getVersionBytes(state.backend, courseId, fileName, hash);
+  let locationRequest = 0;
+  function updateContext(start, end) {
+    const request = ++locationRequest;
+    changeTutorContext({ keepAnswer: request === 1 && Boolean(ref) });
+    state.selectedConcept = null;
+    renderTutorContext();
+    readerTarget.contextReady = listExtractedPages(state.backend, courseId, fileName, hash).then(({ pages }) => {
+      if (!active() || request !== locationRequest) return;
+      const visible = pages.filter(({ number, text }) => number >= start && number <= end && text.trim());
+      const cited = visible.find(({ number }) => number === ref?.number);
+      state.selectedConcept = (cited ?? visible[0])?.ref ?? null;
+      renderTutorContext();
+    }, () => {});
+    return readerTarget.contextReady;
+  }
   let resolved;
   try {
-    resolved = await resolveSourceRef(state.backend, ref);
-  } catch (error) {
-    if (isCurrent() && ref.courseId === state.courseId) {
-      showError(`Could not open reference: ${error.message}`);
+    if (ref) {
+      resolved = await resolveSourceRef(state.backend, ref);
+      if (!active()) return;
+      if (!resolved) throw new Error(`Reference is no longer committed: ${locationText(ref)} of "${fileName}".`);
+      const detail = studyText('p', `${locationText(ref)} · ${fileName} @ ${hash.slice(0, 12)}: ${resolved.text}`);
+      detail.className = 'ref-detail';
+      detail.dataset.kind = ref.kind;
+      detail.dataset.number = String(ref.number);
+      detail.dataset.hash = hash;
+      if (isCurrent()) anchor?.after(detail);
     }
+    if (kindForFileName(fileName) === 'pdf-page') {
+      await openPdfOriginal({ courseId, fileName, hash, getBytes, active, signal, resolved, updateContext });
+    } else {
+      const bytes = await getBytes();
+      if (active()) await openTextOriginal(splitTextLines(bytes), ref?.number ?? 1, active, updateContext);
+    }
+  } catch (error) {
+    if (active()) showReaderError(error, resolved);
+  }
+}
+
+function showReaderError(error, resolved) {
+  els.readerStatus.textContent = `Could not display original. ${error.message}`;
+  if (resolved) els.readerContent.append(studyText('blockquote', resolved.text));
+}
+
+function readerNavigation(label, initial, count, blockSize, active, display) {
+  let number = Math.min(count, initial);
+  const previous = workspaceButton(t(`Previous ${label}`), () => show(Math.max(1, number - blockSize)));
+  const next = workspaceButton(t(`Next ${label}`), () => show(number + blockSize));
+  els.readerControls.append(previous, next);
+  function show(start) {
+    if (!active() || start < 1 || start > count) return;
+    number = start;
+    const end = Math.min(count, start + blockSize - 1);
+    previous.disabled = start === 1;
+    next.disabled = end === count;
+    return display(start, end);
+  }
+  return show(number);
+}
+
+async function openPdfOriginal({ courseId, fileName, hash, getBytes, active, signal, resolved, updateContext }) {
+  const pdf = await loadPdfDocument(courseId, fileName, hash, getBytes, {
+    signal,
+    registerDisposal: (dispose) => {
+      const release = () => { void dispose().catch(() => {}); };
+      if (signal.aborted) release();
+      else signal.addEventListener('abort', release, { once: true });
+    },
+  });
+  if (!active()) return;
+  const count = await pdf.numPages();
+  if (!active()) return;
+  if (!Number.isSafeInteger(count) || count < 1) throw new Error('This PDF has no readable pages.');
+  let pageRequest;
+  return readerNavigation('page', resolved?.ref.number ?? 1, count, 1, active, async (number) => {
+    const contextReady = updateContext(number, number);
+    pageRequest?.abort();
+    pageRequest = new AbortController();
+    const pageSignal = AbortSignal.any([signal, pageRequest.signal]);
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('aria-label', `${t('Page')} ${number} · ${fileName}`);
+    els.readerContent.replaceChildren();
+    els.readerStatus.textContent = `${t('Page')} ${number} / ${count}`;
+    try {
+      await pdf.renderPage(number, canvas, { signal: pageSignal });
+      if (active() && !pageSignal.aborted) els.readerContent.append(canvas);
+    } catch (error) {
+      if (active() && !pageSignal.aborted) showReaderError(error, resolved?.ref.number === number ? resolved : null);
+    }
+    await contextReady;
+  });
+}
+
+function openTextOriginal(lines, selected, active, updateContext) {
+  if (!lines.length) {
+    els.readerStatus.textContent = t('This file has no text.');
     return;
   }
-  if (!isCurrent() || ref.courseId !== state.courseId) return;
-  if (!resolved) {
-    showError(`Reference is no longer committed: ${ref.kind} ${ref.number} of "${ref.fileName}".`);
-    return;
-  }
-  if (resolved.ref.kind !== ref.kind) {
-    showError(`Reference kind mismatch: asked for ${ref.kind}, found ${resolved.ref.kind}.`);
-    return;
-  }
-  const detail = document.createElement('p');
-  detail.className = 'ref-detail';
-  detail.dataset.kind = resolved.ref.kind;
-  detail.dataset.number = String(resolved.ref.number);
-  detail.dataset.hash = resolved.ref.hash;
-  detail.textContent = `${locationText(resolved.ref)} \u00b7 ${resolved.ref.fileName} @ ${resolved.ref.hash.slice(0, 12)}: ${resolved.text}`;
-  anchor.after(detail);
+  const blockSize = 80;
+  const initial = 1 + Math.floor((selected - 1) / blockSize) * blockSize;
+  return readerNavigation('lines', initial, lines.length, blockSize, active, (start, end) => {
+    const contextReady = updateContext(start, end);
+    const list = document.createElement('ol');
+    list.className = 'original-lines';
+    list.start = start;
+    let highlighted;
+    for (let number = start; number <= end; number++) {
+      const line = studyText('li', lines[number - 1]);
+      if (number === selected) {
+        line.setAttribute('aria-current', 'location');
+        highlighted = line;
+      }
+      list.append(line);
+    }
+    els.readerStatus.textContent = `${t('Lines')} ${start}–${end} / ${lines.length}`;
+    els.readerContent.replaceChildren();
+    els.readerContent.append(list);
+    if (start === initial && selected > 1) highlighted?.scrollIntoView?.({ block: 'nearest' });
+    return contextReady;
+  });
 }
 
 function download(bytes, fileName, hash) {
@@ -1268,8 +1530,7 @@ async function init() {
         state.extractAbort?.abort();
         resetImportQueue();
         invalidateSearch();
-        resetStudy(null);
-        resetTutor(null);
+        resetStudyWorkspace(null);
         els.app.hidden = true;
         showError('Local storage changed in another tab. Reload this page to continue. Your saved courses are kept.');
       },
@@ -1327,7 +1588,7 @@ els.importRetry.addEventListener('click', () => {
 const { reset: resetTutor, changeContext: changeTutorContext, focusQuestion } = setupTutor({
   getScope: () => ({
     backend: state.backend, courseId: state.courseId, extracting: state.extractKey?.courseId === state.courseId,
-    language: state.language, selectedRef: state.selectedConcept,
+    language: state.language, selectedRef: state.selectedConcept, contextReady: state.readerTarget?.contextReady,
   }),
   appendReferenceActions,
   locationText,
@@ -1336,12 +1597,16 @@ const { reset: resetTutor, changeContext: changeTutorContext, focusQuestion } = 
 });
 
 els.conceptAsk.addEventListener('click', focusQuestion);
+els.studyFiles.addEventListener('click', () => setStudyMode('files'));
+els.studyTopics.addEventListener('click', () => setStudyMode('topics'));
 $('open-tutor').addEventListener('click', focusQuestion);
 els.language.addEventListener('change', async () => {
   if (!TUTOR_LANGUAGES.includes(els.language.value) || els.language.value === state.language) return;
   state.language = els.language.value;
   if (document.documentElement) document.documentElement.lang = state.language;
   for (const [node, copy] of staticCopy) node.textContent = t(copy);
+  renderTutorContext();
+  resetTutor(state.courseId);
   renderPending();
   if (!state.backend) return;
   try {

@@ -639,6 +639,26 @@ export async function loadPdfDocument(courseId, fileName, hash, getBytes, {
     return {
       task,
       numPages: async () => pdf.numPages,
+      renderPage: async (number, canvas, { signal: renderSignal } = {}) => {
+        const active = signal && renderSignal ? AbortSignal.any([signal, renderSignal]) : renderSignal ?? signal;
+        const page = await abortAware(watchWorker(pdf.getPage(number)), active);
+        if (active?.aborted) throw cancellationError();
+        const original = page.getViewport({ scale: 1 });
+        const scale = Math.min(1.5, 1280 / Math.max(original.width, original.height));
+        const viewport = page.getViewport({ scale });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const canvasContext = canvas.getContext('2d', { alpha: false });
+        if (!canvasContext) throw new Error('PDF canvas is unavailable.');
+        const render = page.render({ canvas, canvasContext, viewport });
+        const cancel = () => render.cancel();
+        active?.addEventListener('abort', cancel, { once: true });
+        try {
+          await abortAware(watchWorker(render.promise), active);
+        } finally {
+          active?.removeEventListener('abort', cancel);
+        }
+      },
       getPage: async (n) => {
         const page = await watchWorker(pdf.getPage(n));
         return {

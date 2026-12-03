@@ -88,19 +88,30 @@ export async function selectTargets(backend, courseId, { route = 'active' } = {}
   return { entries, targets };
 }
 
-export async function loadCommittedPages(backend, courseId, targets) {
+export async function loadCommittedPages(backend, courseId, targets, { withCoverage = false } = {}) {
   validateBackend(backend);
   validateCourseId(courseId);
   const docs = [];
+  const coverage = [];
   for (const target of targets) {
     if (target.courseId !== courseId || !isHash(target.hash)) continue;
-    const { pages } = await listExtractedPages(backend, courseId, target.fileName, target.hash);
+    const { record, pages } = await listExtractedPages(backend, courseId, target.fileName, target.hash);
+    if (withCoverage) {
+      const hasText = pages.some(({ text }) => text.trim());
+      const complete = record?.status === 'complete' && record.pageCount === pages.length;
+      coverage.push({
+        ...target,
+        status: !record ? 'unindexed' : !complete ? 'partial' : hasText ? 'indexed' : 'empty',
+        committed: pages.length,
+        total: record?.pageCount ?? null,
+      });
+    }
     for (const page of pages) {
       if (!page.text) continue;
       docs.push({ id: refId(page.ref), ref: page.ref, text: page.text });
     }
   }
-  return docs;
+  return withCoverage ? { docs, coverage } : docs;
 }
 
 // literalMatches(): exact substring search over the scoped corpus,

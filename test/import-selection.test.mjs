@@ -13,13 +13,13 @@ import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
 const enc = new TextEncoder();
 
 // The study adapter delegates to these live globals so tests can
-// substitute real module functions (buildStudyPath failure path) and
+// substitute real module functions (course map failure path) and
 // always restore them.
 const studyModule = await import('../src/shelf-study.mjs');
 globalThis.selectionTestStudyLocation = studyModule.studyLocation;
 globalThis.selectionTestAppendAttempt = studyModule.appendAttempt;
 globalThis.selectionTestListAttempts = studyModule.listAttempts;
-globalThis.selectionTestBuildStudyPath = studyModule.buildStudyPath;
+globalThis.selectionTestBuildCourseMap = studyModule.buildCourseMap;
 const bytesOf = (s) => enc.encode(s);
 const SAMPLE_PDF = () => new Uint8Array(buildSamplePdf());
 const SAMPLE_TXT = () => bytesOf('alpha line one\nbeta line two\ngamma line three');
@@ -138,7 +138,15 @@ function refDetailsOf(row) {
     .filter((child) => child.className === 'ref-detail');
 }
 
-async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) {
+async function mockOriginalPdf(_courseId, _fileName, _hash, readBytes) {
+  await readBytes();
+  return {
+    numPages: async () => 3,
+    renderPage: async (number, canvas) => { canvas.dataset.page = String(number); },
+  };
+}
+
+async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), loadOriginal = mockOriginalPdf) {
   const appUrl = new URL('../src/main.js', import.meta.url);
   appUrl.searchParams.set('test', t.name);
   // A fresh module URL per openApp() call: the app module holds
@@ -155,13 +163,15 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) 
     'export function kindForFileName(f) { return globalThis.selectionTestKindForFileName(f); }'
       + 'export function listExtractedPages(b, c, f, h) { return globalThis.selectionTestListExtractedPages(b, c, f, h); }'
       + 'export function resolveSourceRef(b, r) { return globalThis.selectionTestResolveSourceRef(b, r); }'
+      + 'export function splitTextLines(bytes) { return globalThis.selectionTestSplitTextLines(bytes); }'
+      + 'export function loadPdfDocument(...args) { return globalThis.selectionTestLoadPdfDocument(...args); }'
       + 'export function extractDocument(b, c, f, h, o) { return globalThis.selectionTestExtractDocument(b, c, f, h, o); }',
   );
   const studyAdapter = 'data:text/javascript,' + encodeURIComponent(
     'export const studyLocation = (r) => globalThis.selectionTestStudyLocation(r);'
       + 'export function appendAttempt(b, c, a) { return globalThis.selectionTestAppendAttempt(b, c, a); }'
       + 'export function listAttempts(b, c) { return globalThis.selectionTestListAttempts(b, c); }'
-      + 'export function buildStudyPath(b, c) { return globalThis.selectionTestBuildStudyPath(b, c); }',
+      + 'export function buildCourseMap(...args) { return globalThis.selectionTestBuildCourseMap(...args); }',
   );
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -254,6 +264,8 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) 
   globalThis.selectionTestKindForFileName = extractApi.kindForFileName;
   globalThis.selectionTestListExtractedPages = extractApi.listExtractedPages;
   globalThis.selectionTestResolveSourceRef = extractApi.resolveSourceRef;
+  globalThis.selectionTestSplitTextLines = extractApi.splitTextLines;
+  globalThis.selectionTestLoadPdfDocument = loadOriginal;
   globalThis.selectionTestExtractDocument = extractApi.extractDocument;
   t.mock.method(globalThis, 'fetch', fetchResponse);
   t.after(() => {
@@ -263,6 +275,8 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false })) 
     delete globalThis.selectionTestKindForFileName;
     delete globalThis.selectionTestListExtractedPages;
     delete globalThis.selectionTestResolveSourceRef;
+    delete globalThis.selectionTestSplitTextLines;
+    delete globalThis.selectionTestLoadPdfDocument;
     delete globalThis.selectionTestExtractDocument;
   });
   const app = get('app');
@@ -1042,16 +1056,16 @@ Another body line.`);
   assert.equal(afterImportAnswer.value, 'draft kept across a same-course import');
 
   // A failed study-plan load must not discard unread drafts either: the
-  // backend rejects buildStudyPath once, the outline is replaced, and the
+  // course map build fails once, the outline is replaced, and the
   // next successful load restores the draft to the same exercise.
   afterImportAnswer.value = 'draft kept across a failed study-plan load';
-  const originalBuild = globalThis.selectionTestBuildStudyPath;
-  globalThis.selectionTestBuildStudyPath = async () => { throw new Error('planned study-plan failure'); };
+  const originalBuild = globalThis.selectionTestBuildCourseMap;
+  globalThis.selectionTestBuildCourseMap = async () => { throw new Error('planned study-plan failure'); };
   try {
     await rowFor(app.get('entry-list'), fileName).querySelector('.extract-start').click();
     assert.ok(String(app.get('study-status').textContent).includes('Could not load study plan'));
   } finally {
-    globalThis.selectionTestBuildStudyPath = originalBuild;
+    globalThis.selectionTestBuildCourseMap = originalBuild;
   }
   await rowFor(app.get('entry-list'), fileName).querySelector('.extract-start').click();
   const recoveredSteps = app.get('study-outline').children[0].children[1].children;
@@ -1305,6 +1319,211 @@ test('a selected chapter opens its original and supports localized mock loading,
   assert.equal(answer.children.length, 0);
   assert.equal(get('tutor-outline').children.length, 0);
   assert.equal(get('concept-content').children.length, 0);
+});
+
+test('reader navigation invalidates Tutor previews and prefers the visible committed passage', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Recall workshop');
+  const slides = 'Week 1 recall.pdf';
+  const notes = 'Week 2 exercises.txt';
+  const pdfPages = ['Retrieval practice strengthens recall.', 'Retrieval practice rehearses recall.'];
+  const textLines = ['Retrieval practice checks recall.', ...Array(80).fill(''), 'Retrieval practice improves recall.'];
+  const { imported } = await importFiles(backend, courseId, [
+    { name: slides, bytes: bytesOf('Mock PDF original') },
+    { name: notes, bytes: bytesOf(textLines.join('\n')) },
+  ]);
+  const versions = new Map(imported.map(({ fileName, hash }) => [fileName, hash]));
+  await extractApi.extractDocument(backend, courseId, slides, versions.get(slides), {
+    pdfjsFactory: async () => ({
+      numPages: async () => pdfPages.length,
+      getPage: async (number) => ({ getText: async () => pdfPages[number - 1] }),
+    }),
+  });
+  await extractApi.extractDocument(backend, courseId, notes, versions.get(notes));
+
+  const invite = crypto.randomUUID();
+  const sent = [];
+  const mockEntered = Promise.withResolvers();
+  const mockReply = Promise.withResolvers();
+  globalThis.location = new URL('http://127.0.0.1:8787/');
+  t.after(() => { delete globalThis.location; });
+  const { get } = await openApp(t, backend, async (url, init) => {
+    if (url !== '/api/tutor') return { ok: false };
+    assert.ok(new Headers(init.headers).get('X-Tutor-Invite') === invite);
+    const input = JSON.parse(init.body);
+    sent.push(input);
+    mockEntered.resolve(init.signal);
+    await mockReply.promise;
+    const [source] = input.sources;
+    return Response.json(tutorResult(input, 'incomplete', {
+      text: tutorEvidenceAnswer(input.language, source.excerpt),
+      citations: [{ sourceId: source.id, quote: source.excerpt }],
+    }));
+  }, async () => ({
+    numPages: async () => pdfPages.length,
+    async renderPage(number, canvas) { canvas.dataset.page = String(number); },
+  }));
+  const event = { preventDefault() {} };
+  const context = get('tutor-context');
+  const excerpts = get('tutor-excerpts');
+  const sendForm = get('tutor-send-form');
+  const preview = () => get('tutor-preview-form').handlers.submit(event);
+  const send = () => {
+    get('tutor-invite').value = invite;
+    get('tutor-consent').checked = true;
+    return sendForm.handlers.submit(event);
+  };
+  const files = get('study-file-list').children;
+  get('tutor-question').value = 'What is retrieval practice?';
+  await files[0].children[0].click();
+  const controls = get('original-controls').children;
+  await preview();
+  assert.match(excerpts.children[1].textContent, /Page 1.*strengthens recall/);
+  await controls[2].click();
+  assert.match(context.textContent, /Page 2$/);
+  assert.equal(sendForm.hidden, true);
+  assert.equal(excerpts.children.length, 0);
+  await send();
+  assert.equal(sent.length, 0);
+  await preview();
+  assert.match(excerpts.children[1].textContent, /Page 2.*rehearses recall/);
+  const pendingSend = send();
+  const signal = await mockEntered.promise;
+  assert.equal(sent[0].sources[0].excerpt, pdfPages[1]);
+  await controls[1].click();
+  assert.equal(signal.aborted, true);
+  mockReply.resolve();
+  await pendingSend;
+  assert.equal(get('tutor-answer').children.length, 0);
+
+  const heldPreview = holdNextResult(t, backend);
+  const previousPreview = preview();
+  await heldPreview.ready;
+  await controls[2].click();
+  heldPreview.release();
+  await previousPreview;
+  assert.equal(sendForm.hidden, true);
+  assert.equal(excerpts.children.length, 0);
+
+  const heldLocation = holdNextResult(t, backend);
+  const previousPage = controls[1].click();
+  await heldLocation.ready;
+  assert.equal(context.hidden, true);
+  const pendingPreview = preview();
+  assert.equal(sendForm.hidden, true);
+  await controls[2].click();
+  heldLocation.release();
+  await Promise.all([previousPage, pendingPreview]);
+  assert.match(context.textContent, /Page 2$/);
+  assert.equal(sendForm.hidden, true);
+
+  await files[1].children[0].click();
+  await preview();
+  assert.match(excerpts.children[1].textContent, /Line 1\b.*checks recall/);
+  await get('original-controls').children[2].click();
+  assert.match(get('original-status').textContent, /Lines 81–82/);
+  assert.match(context.textContent, /Line 82$/);
+  assert.equal(sendForm.hidden, true);
+  await preview();
+  assert.match(excerpts.children[1].textContent, /Line 82.*improves recall/);
+});
+
+test('Study Space switches between partial files, exact original locations and a focused concept quiz', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'A Signal processing');
+  const { courseId: other } = await ensureCourse(backend, 'B Statistics');
+  const slides = 'Week 10 transfer.pdf';
+  const notes = 'Week 2 notes.md';
+  const unsafeText = '<img src=x onerror=alert(1)> A transform separates frequency components.';
+  const pdfBytes = bytesOf('Mock slides used by the reader');
+  const { imported } = await importFiles(backend, courseId, [
+    { name: slides, bytes: pdfBytes },
+    { name: notes, bytes: bytesOf(`# Harmonics\n${unsafeText}\nA sine wave has a single frequency.`) },
+  ]);
+  const versions = new Map(imported.map(({ fileName, hash }) => [fileName, hash]));
+  await extractApi.extractDocument(backend, courseId, notes, versions.get(notes));
+  await assert.rejects(extractApi.extractDocument(backend, courseId, slides, versions.get(slides), {
+    pdfjsFactory: async () => ({
+      numPages: async () => 2,
+      async getPage(number) {
+        if (number === 2) throw new Error('Synthetic interruption');
+        return { getText: async () => 'Transfer function\nThe output is related to the input.' };
+      },
+    }),
+  }), /Synthetic interruption/);
+
+  const firstPage = Promise.withResolvers();
+  const firstRender = Promise.withResolvers();
+  const requests = [];
+  let loads = 0;
+  let disposals = 0;
+  const { get } = await openApp(t, backend, async (url) => {
+    requests.push(url);
+    return { ok: false };
+  }, async (scope, file, hash, readBytes, { registerDisposal }) => {
+    assert.equal(scope, courseId);
+    assert.equal(file, slides);
+    assert.equal(hash, versions.get(slides));
+    assert.deepEqual(await readBytes(), pdfBytes);
+    const load = ++loads;
+    registerDisposal(async () => { disposals++; });
+    return {
+      numPages: async () => 2,
+      async renderPage(number, canvas, { signal }) {
+        if (load === 1 && number === 1) {
+          firstPage.resolve(signal);
+          await firstRender.promise;
+        }
+        canvas.dataset.page = String(number);
+      },
+    };
+  });
+  const fileList = get('study-file-list');
+  assert.deepEqual(fileList.children.map((row) => row.children[0].textContent), [notes, slides]);
+  assert.match(get('study-coverage').textContent, /Partial coverage.*1\/2/);
+  assert.match(fileList.children[1].children[1].textContent, /Partial coverage.*1\/2/);
+  const firstOpen = fileList.children[1].children[0].click();
+  const firstSignal = await firstPage.promise;
+  await get('original-controls').children[2].click();
+  assert.equal(firstSignal.aborted, true);
+  assert.equal(get('original-content').children[0].dataset.page, '2');
+  assert.equal(get('tutor-context').hidden, true);
+  assert.equal(get('tutor-context').textContent, '');
+  get('study-topics').click();
+  assert.equal(fileList.hidden, true);
+  assert.equal(get('study-topic-list').hidden, false);
+  const chapter = get('local-chapters').children[0];
+  await chapter.children[1].children[0].children[0].click();
+  firstRender.resolve();
+  await firstOpen;
+  assert.equal(disposals, 1);
+  assert.equal(get('original-reader').hidden, true);
+  assert.equal(get('original-content').children.length, 0);
+  const lesson = get('concept-content');
+  assert.equal(lesson.children[1].textContent, unsafeText);
+  assert.equal(lesson.children[1].innerHTML, undefined);
+  assert.match(get('tutor-context').textContent, /Week 2 notes\.md.*Line 2/);
+  await lesson.children.at(-1).click();
+  const exercise = get('study-outline').children[0].children[1].children[0].children.at(-1);
+  assert.equal(get('study-practice').open, true);
+  assert.equal(document.activeElement, exercise.children[0].children[1]);
+  await lesson.children[3].click();
+  const line = get('original-content').children[0].children[1];
+  assert.equal(line.getAttribute('aria-current'), 'location');
+  assert.equal(line.textContent, unsafeText);
+  assert.equal(line.innerHTML, undefined);
+
+  get('search-mode').value = 'literal';
+  get('search-query').value = 'related to the input';
+  await get('search-form').handlers.submit({ preventDefault() {} });
+  await get('search-results').children[0].children[2].click();
+  assert.equal(get('original-content').children[0].dataset.page, '1');
+  get('course-select').value = other;
+  await get('course-select').handlers.change();
+  assert.equal(disposals, 2);
+  assert.equal(get('original-reader').hidden, true);
+  assert.equal(get('study-file-list').children.length, 0);
+  assert.deepEqual(requests, ['/version.json']);
 });
 
 test('saving A directly after extracting B preserves the answer and its original reference', async (t) => {

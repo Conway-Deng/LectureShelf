@@ -85,6 +85,21 @@ body {
 .chapters { padding-inline-start: 1rem; }
 .chapters li { margin: 0.35rem 0; }
 .chapters button { text-align: start; }
+.study-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.study-switch [aria-pressed="true"], .chapters [aria-current="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.original-reader canvas { display: block; max-width: 100%; height: auto; margin: 0.75rem auto 0; }
+.original-lines {
+  font-family: monospace;
+  padding-inline-start: 3.5rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.original-lines li { min-height: 1em; padding-inline: 0.35rem; }
+.original-lines [aria-current="location"] { outline: 2px solid var(--accent); }
+#study-practice summary { cursor: pointer; font-weight: 650; }
 input[type="file"] { width: 100%; margin-block-end: 0.75rem; }
 #import-destination label { display: block; margin-block: 0.5rem; }
 #import-destination label[hidden] { display: none; }

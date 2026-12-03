@@ -36,13 +36,17 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
     panel.open = !globalThis.matchMedia?.('(max-width: 70rem)').matches;
   }
 
-  function changeContext() {
+  function changeContext({ keepAnswer = false } = {}) {
     generation++;
     pending?.abort();
     pending = null;
     clearPreview();
     status.textContent = '';
-    outputs.tutor_answer.replaceChildren();
+    if (!keepAnswer) outputs.tutor_answer.replaceChildren();
+  }
+
+  function openPractice() {
+    document.getElementById('study-practice').open = true;
   }
 
   function focusQuestion() {
@@ -94,6 +98,7 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
       }
       const link = add(output, 'a', t('Open the local study plan'));
       link.href = '#study';
+      link.addEventListener('click', openPractice);
     }
   }
 
@@ -101,7 +106,7 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
 
   previewForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const { backend, courseId, extracting, language, selectedRef } = getScope();
+    const { backend, courseId, extracting, language, contextReady } = getScope();
     if (!courseId || pending) return;
     const operation = event.submitter?.value ?? 'tutor_answer';
     const goal = question.value.trim();
@@ -113,6 +118,11 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
     }
     status.textContent = t('Finding local evidence…');
     try {
+      if (operation === 'tutor_answer' && contextReady) {
+        await contextReady;
+        if (ticket !== generation || getScope().courseId !== courseId) return;
+      }
+      const { selectedRef } = getScope();
       const snapshot = await previewTutor(backend, courseId, operation, goal, { language, selectedRef });
       if (ticket !== generation || getScope().courseId !== courseId) return;
       preview = snapshot;
@@ -170,5 +180,6 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
   previewForm.hidden = !isLoopback;
   get('mock-label').hidden = !isLoopback;
   get('static-fallback').hidden = isLoopback;
+  get('fallback-link').addEventListener('click', openPractice);
   return { reset, changeContext, focusQuestion };
 }
