@@ -457,3 +457,99 @@ export async function listCourses(backend) {
   const courses = Array.isArray(all) ? all.filter((c) => c && c.id && c.name) : [];
   return courses.sort((a, b) => a.name.localeCompare(b.name));
 }
+
+// Rename one course. The trimmed name must be 1-255 characters and must
+// not collide with another course's exact (existing) name; ensureCourse
+// dedupes by trimmed exact name, so a collision would merge identities.
+// The course ID, files, versions and study progress are untouched.
+export async function renameCourse(backend, courseId, courseName) {
+  validateBackend(backend);
+  if (typeof courseId !== 'string' || courseId === '') {
+    throw new TypeError('courseId is required');
+  }
+  if (typeof courseName !== 'string') {
+    throw new TypeError('courseName must be a string');
+  }
+  const name = courseName.trim();
+  if (name === '' || name.length > 255) {
+    throw new Error('Course name must be 1 to 255 characters after trimming.');
+  }
+  const txn = backend.transaction(['courses'], {});
+  try {
+    const courses = (await txn.getAll('courses')).filter((course) => course?.id && course.name);
+    const course = courses.find((c) => c.id === courseId);
+    if (!course) {
+      throw new Error(`unknown course: ${courseId}`);
+    }
+    const clash = courses.find((c) => c.id !== courseId && c.name === name);
+    if (clash) {
+      throw new Error(`a course already uses the name "${name}"`);
+    }
+    await txn.put('courses', courseId, { ...course, name });
+    await txn.done;
+    return { id: courseId, name };
+  } catch (error) {
+    await abortTransaction(txn);
+    throw error;
+  }
+}
+
+// Course-scoped atomic deletion. Every record of the course is removed in
+// one transaction: the course row, its entries, immutable versions,
+// extractions, committed pages and study attempts. Blobs are keyed by
+// (courseId, hash) so they belong to this course only; they are deleted
+// as part of the same transaction. Original files on disk are never
+// touched. A rollback leaves the whole course exactly as it was.
+export async function deleteCourse(backend, courseId) {
+  validateBackend(backend);
+  if (typeof courseId !== 'string' || courseId === '') {
+    throw new TypeError('courseId is required');
+  }
+  const txn = backend.transaction(
+    ['courses', 'entries', 'versions', 'extractions', 'pages', 'attempts', 'blobs'],
+    {},
+  );
+  try {
+    const course = await txn.get('courses', courseId);
+    if (course === undefined || course === null) {
+      await txn.done;
+      return false;
+    }
+    await txn.delete('courses', courseId);
+
+    const entries = await txn.getAll('entries');
+    const courseEntries = entries.filter((entry) => entry?.courseId === courseId);
+    for (const entry of courseEntries) {
+      await txn.delete('entries', entryKeyFor(courseId, entry.fileName));
+      for (const hash of entry.versions ?? []) {
+        await txn.delete('versions', versionKeyFor(courseId, entry.fileName, hash));
+        await txn.delete('extractions', extractionKeyFor(courseId, entry.fileName, hash));
+      }
+    }
+
+    for (const page of await txn.getAll('pages')) {
+      if (page?.courseId === courseId
+          && page.key === pageKeyFor(courseId, page.fileName, page.hash, page.number)) {
+        await txn.delete('pages', page.key);
+      }
+    }
+
+    // The backend returns values, so rebuild the key used by appendAttempt.
+    for (const attempt of await txn.getAll('attempts')) {
+      if (attempt?.courseId === courseId) {
+        const key = JSON.stringify([courseId, attempt.id]);
+        await txn.delete('attempts', key);
+      }
+    }
+
+    const hashes = new Set(courseEntries.flatMap((entry) => entry.versions ?? []));
+    for (const hash of hashes) {
+      await txn.delete('blobs', blobKeyFor(courseId, hash));
+    }
+    await txn.done;
+    return true;
+  } catch (error) {
+    await abortTransaction(txn);
+    throw error;
+  }
+}

@@ -260,11 +260,12 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   }
   const languageLabel = element('span');
   languageLabel.textContent = 'Language';
-  for (const [id, label] of [['nav-import', 'Import'], ['nav-study', 'Study Space'], ['nav-progress', 'Progress']]) {
+  const navLabels = [['nav-courses', 'My courses'], ['nav-import', 'Import'], ['nav-study', 'Study Space'], ['nav-progress', 'Progress']];
+  for (const [id, label] of navLabels) {
     get(id).textContent = label;
   }
   globalThis.document = { getElementById: get, createElement: element, body: element(),
-    documentElement: element('html'), querySelectorAll: () => [languageLabel, get('nav-import'), get('nav-study'), get('nav-progress')] };
+    documentElement: element('html'), querySelectorAll: () => [languageLabel, ...navLabels.map(([id]) => get(id))] };
   get('folder-input').webkitdirectory = true;
   globalThis.selectionTestBackend = backend;
   globalThis.selectionTestKindForFileName = extractApi.kindForFileName;
@@ -863,8 +864,11 @@ test('empty workspace previews metadata, names new courses explicitly and restor
       return bytesOf('# Matrix methods\nA characteristic polynomial').buffer;
     },
   });
-  assert.equal(get('app').dataset.view, 'import');
-  assert.equal(get('nav-import').getAttribute('aria-current'), 'page');
+  assert.equal(get('app').dataset.view, 'courses');
+  assert.equal(get('nav-courses').getAttribute('aria-current'), 'page');
+  assert.equal(get('courses-empty').hidden, false);
+  get('add-materials').click();
+  assert.equal(get('import-view').hidden, false);
   assert.equal(get('nav-study').textContent, 'Study Space');
   assert.equal(input.disabled, false);
   input.files = [file('Week 1.pdf')];
@@ -891,7 +895,12 @@ test('empty workspace previews metadata, names new courses explicitly and restor
   assert.equal(get('study-outline').children.length, 2);
 
   const reopened = (await openApp(t, backend)).get;
-  assert.equal(reopened('app').dataset.view, 'study');
+  assert.equal(reopened('app').dataset.view, 'courses');
+  assert.equal(reopened('courses-empty').hidden, true);
+  const [courseCard] = reopened('course-cards').children;
+  assert.equal(courseCard.dataset.courseId, course.id);
+  assert.equal(courseCard.children[0].textContent, 'Linear Algebra edited');
+  await courseCard.children[1].click();
   assert.equal(reopened('study-view').hidden, false);
   reopened('nav-progress').focus();
   reopened('nav-progress').click();
@@ -904,6 +913,158 @@ test('empty workspace previews metadata, names new courses explicitly and restor
     assert.equal(reopened('progress-view').hidden, false);
     assert.equal(document.activeElement, reopened('nav-progress'));
   }
+});
+
+function courseCard(get, courseId) {
+  return get('course-cards').children.find(({ dataset }) => dataset.courseId === courseId);
+}
+
+test('course cards support rename and confirmed removal while preserving the other course and its pending import', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Algebra');
+  const { courseId: otherId } = await ensureCourse(backend, 'Statistics');
+  const original = bytesOf('Shared reading');
+  await importFiles(backend, courseId, [{ name: 'notes.txt', bytes: original }]);
+  await importFiles(backend, otherId, [{ name: 'notes.txt', bytes: original }]);
+  let proposedName = null;
+  let confirmDelete = false;
+  let deletionMessage;
+  globalThis.prompt = () => proposedName;
+  globalThis.confirm = (message) => { deletionMessage = message; return confirmDelete; };
+  t.after(() => { delete globalThis.prompt; delete globalThis.confirm; });
+
+  const first = (await openApp(t, backend)).get;
+  const manage = () => courseCard(first, courseId).children[2].children;
+  assert.deepEqual(manage().map(({ textContent }) => textContent), ['Manage', 'Rename', 'Delete']);
+  await manage()[1].click();
+  assert.equal(first('app-error').hidden, true);
+  proposedName = '   ';
+  await manage()[1].click();
+  assert.match(first('app-error').textContent, /1 to 255 characters/);
+  proposedName = ' Statistics ';
+  await manage()[1].click();
+  assert.match(first('app-error').textContent, /already uses the name/);
+  proposedName = ' Linear Algebra ';
+  await manage()[1].click();
+
+  const { get, downloads } = await openApp(t, backend);
+  assert.equal(get('app').dataset.view, 'courses');
+  const renamed = courseCard(get, courseId);
+  assert.equal(renamed.children[0].textContent, 'Linear Algebra');
+  const remove = renamed.children[2].children[2];
+  await remove.click();
+  assert.match(deletionMessage, /Linear Algebra.*saved materials.*study progress.*original files on disk will be kept/);
+  assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['notes.txt']);
+
+  await courseCard(get, otherId).children[1].click();
+  get('nav-import').click();
+  const delayed = Promise.withResolvers();
+  get('file-input').files = [{ name: 'new.txt', arrayBuffer: () => delayed.promise }];
+  get('file-input').handlers.change();
+  chooseDestination(get, otherId);
+  const importing = get('import-confirm').click();
+  get('nav-courses').click();
+  confirmDelete = true;
+  await remove.click();
+  assert.equal(get('course-select').value, otherId);
+  assert.equal(courseCard(get, courseId), undefined);
+  await renamed.children[1].click();
+  assert.equal(get('app').dataset.view, 'courses');
+  delayed.resolve(original.buffer);
+  await importing;
+  assert.deepEqual((await listCourseEntries(backend, otherId)).map(({ fileName }) => fileName), ['new.txt', 'notes.txt']);
+  await rowFor(get('entry-list'), 'notes.txt').querySelector('.download').click();
+  assert.deepEqual(new Uint8Array(await downloads[0].blob.arrayBuffer()), original);
+});
+
+test('deleting the last course discards its pending import and extraction', { timeout: 5000 }, async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Algebra');
+  const { imported: [{ hash }] } = await importFiles(backend, courseId, [{ name: 'notes.pdf', bytes: SAMPLE_PDF() }]);
+  const { get } = await openApp(t, backend);
+  globalThis.confirm = () => true;
+  t.after(() => { delete globalThis.confirm; });
+  const started = Promise.withResolvers();
+  const heldPage = Promise.withResolvers();
+  globalThis.selectionTestExtractDocument = (db, course, fileName, version, options) =>
+    extractApi.extractDocument(db, course, fileName, version, {
+      ...options, pdfjsFactory: async () => ({
+        numPages: async () => 1,
+        getPage: async () => ({ getText() { started.resolve(options.signal); return heldPage.promise; } }),
+      }),
+    });
+  const extracting = rowFor(get('entry-list'), 'notes.pdf').querySelector('.extract-start').click();
+  const signal = await started.promise;
+  const heldFile = Promise.withResolvers();
+  get('file-input').files = [{ name: 'late.txt', arrayBuffer: () => heldFile.promise }];
+  get('file-input').handlers.change();
+  chooseDestination(get, courseId);
+  const importing = get('import-confirm').click();
+  try {
+    await courseCard(get, courseId).children[2].children[2].click();
+    assert.equal(signal.aborted, true);
+  } finally {
+    heldPage.resolve('Late page text');
+    heldFile.resolve(bytesOf('Late imported text').buffer);
+    await Promise.all([extracting, importing]);
+  }
+  assert.equal(get('app').dataset.view, 'courses');
+  assert.equal(get('courses-empty').hidden, false);
+  assert.equal(get('course-select').disabled, true);
+  assert.equal(get('pending-files').hidden, true);
+  assert.equal(get('entry-list').children.length, 0);
+  assert.equal(get('app-error').hidden, true);
+  assert.deepEqual(await listCourses(backend), []);
+  assert.deepEqual(await extractApi.listExtractedPages(backend, courseId, 'notes.pdf', hash), { record: null, pages: [] });
+  const reopened = (await openApp(t, backend)).get;
+  assert.equal(reopened('courses-empty').hidden, false);
+});
+
+test('deleting the active course drops a late Tutor answer and selects the surviving course', { timeout: 5000 }, async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Algebra');
+  const { courseId: otherId } = await ensureCourse(backend, 'Statistics');
+  const { imported: [{ hash }] } = await importFiles(backend, courseId,
+    [{ name: 'notes.txt', bytes: bytesOf('Retrieval practice strengthens recall.') }]);
+  await extractApi.extractDocument(backend, courseId, 'notes.txt', hash);
+  const entered = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const invite = crypto.randomUUID();
+  globalThis.location = new URL('http://127.0.0.1:8787/');
+  globalThis.confirm = () => true;
+  t.after(() => { delete globalThis.location; delete globalThis.confirm; });
+  const { get } = await openApp(t, backend, async (url, init) => {
+    if (url !== '/api/tutor') return { ok: false };
+    assert.ok(new Headers(init.headers).get('X-Tutor-Invite') === invite);
+    const input = JSON.parse(init.body);
+    entered.resolve(init.signal);
+    await response.promise;
+    const [source] = input.sources;
+    return Response.json(tutorResult(input, 'incomplete', {
+      text: tutorEvidenceAnswer(input.language, source.excerpt),
+      citations: [{ sourceId: source.id, quote: source.excerpt }],
+    }));
+  });
+  await courseCard(get, courseId).children[1].click();
+  const event = { preventDefault() {} };
+  get('tutor-question').value = 'What is retrieval practice?';
+  await get('tutor-preview-form').handlers.submit({ ...event, submitter: { value: 'tutor_answer' } });
+  get('tutor-invite').value = invite;
+  get('tutor-consent').checked = true;
+  const pending = get('tutor-send-form').handlers.submit(event);
+  const signal = await entered.promise;
+  try {
+    get('nav-courses').click();
+    await courseCard(get, courseId).children[2].children[2].click();
+    assert.equal(signal.aborted, true);
+  } finally {
+    response.resolve();
+    await pending;
+  }
+  assert.equal(get('course-select').value, otherId);
+  assert.equal(get('tutor-answer').children.length, 0);
+  assert.equal(get('tutor-excerpts').children.length, 0);
+  assert.equal(get('tutor-context').textContent, 'Course · Statistics');
 });
 
 test('confirmed imports retry failed extraction and keep the original available', async (t) => {
@@ -1229,7 +1390,7 @@ test('a new local course can import, search, study and restore append-only answe
   assert.equal(history.children.length, 2);
   assert.ok(history.children.every((item) => item.children.at(-1).textContent === 'Source unavailable in this course'));
   const afterRemoval = (await openApp(t, backend)).get;
-  assert.equal(afterRemoval('app').dataset.view, 'import');
+  assert.equal(afterRemoval('app').dataset.view, 'courses');
   assert.equal(afterRemoval('entry-list').children.length, 0);
   assert.equal(afterRemoval('study-history').children.length, 2);
 });

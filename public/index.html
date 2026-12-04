@@ -22,11 +22,12 @@
     <section id="app" class="app" hidden>
       <nav class="workspace-nav" aria-labelledby="workspace-nav-label">
         <span id="workspace-nav-label" class="visually-hidden" data-copy>Course workspace</span>
-        <button id="nav-import" type="button" aria-controls="import-view" aria-current="page" data-copy>Import</button>
+        <button id="nav-courses" type="button" aria-controls="courses-view" aria-current="page" data-copy>My courses</button>
+        <button id="nav-import" type="button" aria-controls="import-view" data-copy>Import</button>
         <button id="nav-study" type="button" aria-controls="study-view" data-copy>Study Space</button>
         <button id="nav-progress" type="button" aria-controls="progress-view" data-copy>Progress</button>
       </nav>
-      <div class="workspace-column">
+      <div id="course-sidebar" class="workspace-column" hidden>
       <section class="courses card">
         <h2 data-copy>Courses</h2>
         <label class="course-select-label">
@@ -56,7 +57,15 @@
       </div>
 
       <div class="workspace-column">
-      <div id="import-view" class="workspace-column">
+      <section id="courses-view" aria-labelledby="courses-heading">
+        <div class="course-dashboard-heading">
+          <h2 id="courses-heading" data-copy>My courses</h2>
+          <button id="add-materials" type="button" class="primary" data-copy>Add materials</button>
+        </div>
+        <p id="courses-empty" class="hint" data-copy>No courses yet. Add materials to create your first course.</p>
+        <ul id="course-cards" class="course-cards"></ul>
+      </section>
+      <div id="import-view" class="workspace-column" hidden>
       <section class="import card" id="import-drop" aria-labelledby="import-heading">
         <h2 id="import-heading" tabindex="-1" data-copy>Import files</h2>
         <p class="hint" data-copy>Pick or drop PDF, TXT and Markdown files, then confirm to read them.</p>

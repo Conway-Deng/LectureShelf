@@ -16,9 +16,12 @@ import {
   listPendingCandidates,
   listVersions,
   removeMaterial,
+  renameCourse,
+  deleteCourse,
 } from '../src/shelf-import.mjs';
 import { blobKeyFor, entryKeyFor, sha256Hex } from '../src/shelf-core.mjs';
 import { extractDocument, listExtractedPages } from '../src/shelf-extract.mjs';
+import { appendAttempt, listAttempts } from '../src/shelf-study.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -498,3 +501,113 @@ async function readBlob(backend, courseId, hash) {
   await txn.done;
   return blob;
 }
+
+// V3-01: course rename and course-scoped atomic deletion.
+test('renameCourse trims, rejects empty and duplicate names, keeps the course ID and data', async () => {
+  const { backend, courseId } = await setup('Biology 101');
+  const { imported } = await importFiles(backend, courseId, [
+    { name: 'notes.txt', bytes: bytes('shared original') },
+  ]);
+  assert.equal(imported.length, 1);
+  await extractDocument(backend, courseId, 'notes.txt', imported[0].hash);
+  const [page] = (await listExtractedPages(backend, courseId, 'notes.txt', imported[0].hash)).pages;
+  const attempt = await appendAttempt(backend, courseId, { id: 'attempt', ref: page.ref, prompt: 'p', answer: 'a' });
+
+  const renamed = await renameCourse(backend, courseId, '  Biology 201  ');
+  assert.equal(renamed.id, courseId);
+  assert.equal(renamed.name, 'Biology 201');
+  const stored = (await listCourses(backend)).find((c) => c.id === courseId);
+  assert.equal(stored.name, 'Biology 201');
+  assert.equal((await listCourseEntries(backend, courseId)).length, 1);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'notes.txt'), bytes('shared original'));
+  assert.deepEqual(await listAttempts(backend, courseId), [attempt]);
+
+  await assert.rejects(renameCourse(backend, courseId, '   '), /1 to 255 characters/);
+  await assert.rejects(renameCourse(backend, courseId, 'x'.repeat(256)), /1 to 255 characters/);
+
+  // ensureCourse dedupes exact names, so the two courses must be created
+  // with distinct names first; a rename colliding with the other course's
+  // current name is rejected and changes nothing.
+  const { courseId: otherId } = await ensureCourse(backend, 'Chemistry 201');
+  assert.notEqual(otherId, courseId);
+  await assert.rejects(renameCourse(backend, courseId, 'Chemistry 201'), /already uses the name/);
+  await assert.rejects(renameCourse(backend, otherId, 'Biology 201'), /already uses the name/);
+  await assert.rejects(renameCourse(backend, 'nope', 'Name'), /unknown course/);
+  // Failed renames changed nothing.
+  assert.deepEqual((await listCourses(backend)).map(({ name }) => name).sort(),
+    ['Biology 201', 'Chemistry 201']);
+  assert.equal((await listCourseEntries(backend, courseId)).length, 1);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'notes.txt'), bytes('shared original'));
+});
+
+test('deleteCourse is atomic, preserves shared content in other courses, and isolates course data', async (t) => {
+  const { backend, courseId } = await setup('Biology 101');
+  const { courseId: otherId } = await ensureCourse(backend, 'Other course');
+  const original = bytes('shared original');
+  const replacement = bytes('replacement');
+  const { imported: [active], candidates: [pending] } = await importFiles(backend, courseId, [
+    { name: 'notes.txt', bytes: original },
+    { name: 'notes.txt', bytes: replacement },
+    { name: 'keep.txt', bytes: original },
+  ]);
+  await importFiles(backend, otherId, [{ name: 'notes.txt', bytes: original }]);
+  for (const ref of [active, pending]) await extractDocument(backend, courseId, 'notes.txt', ref.hash);
+  await extractDocument(backend, otherId, 'notes.txt', active.hash);
+  const [ownPage] = (await listExtractedPages(backend, courseId, 'notes.txt', active.hash)).pages;
+  const [otherPage] = (await listExtractedPages(backend, otherId, 'notes.txt', active.hash)).pages;
+  await appendAttempt(backend, courseId, { id: 'attempt-1', ref: ownPage.ref, prompt: 'p', answer: 'a' });
+  await appendAttempt(backend, otherId, { id: 'attempt-2', ref: otherPage.ref, prompt: 'p', answer: 'a' });
+
+  const transaction = backend.transaction.bind(backend);
+  t.mock.method(backend, 'transaction', (...args) => {
+    const txn = transaction(...args);
+    const remove = txn.delete.bind(txn);
+    txn.delete = async (store, key) => {
+      await remove(store, key);
+      if (store === 'pages') throw new Error('injected delete failure');
+    };
+    return txn;
+  }, { times: 1 });
+  await assert.rejects(deleteCourse(backend, courseId), /injected delete failure/);
+  // Rollback restored every course record.
+  assert.equal((await listCourses(backend)).length, 2);
+  assert.equal((await listCourseEntries(backend, courseId)).length, 2);
+  assert.equal((await listVersions(backend, courseId, 'notes.txt')).length, 2);
+  assert.equal((await listExtractedPages(backend, courseId, 'notes.txt', pending.hash)).pages.length, 1);
+  assert.equal((await listAttempts(backend, courseId)).length, 1);
+  assert.deepEqual(await getActiveBytes(backend, courseId, 'notes.txt'), original);
+
+  assert.equal(await deleteCourse(backend, courseId), true);
+  assert.equal(await deleteCourse(backend, courseId), false);
+  assert.deepEqual((await listCourses(backend)).map(({ id }) => id), [otherId]);
+  await assert.rejects(listCourseEntries(backend, courseId), /unknown course/);
+  await assert.rejects(getActiveBytes(backend, courseId, 'notes.txt'), /unknown file entry/);
+  await assert.rejects(getVersionBytes(backend, courseId, 'notes.txt', active.hash), /unknown version/);
+  assert.deepEqual((await listExtractedPages(backend, courseId, 'notes.txt', active.hash)), { record: null, pages: [] });
+  // The deleted course leaves no attempt rows in raw storage; the other
+  // course keeps exactly its own attempt record.
+  const rawAttemptsTxn = backend.transaction(['attempts'], {});
+  const rawAttempts = await rawAttemptsTxn.getAll('attempts');
+  await rawAttemptsTxn.done;
+  assert.equal(rawAttempts.length, 1);
+  assert.equal(rawAttempts[0].courseId, otherId);
+  assert.equal(rawAttempts[0].id, 'attempt-2');
+
+  // Other-course isolation: same content, own records and own attempt stay.
+  assert.deepEqual(await getActiveBytes(backend, otherId, 'notes.txt'), original);
+  assert.equal((await listExtractedPages(backend, otherId, 'notes.txt', active.hash)).pages.length, 1);
+  assert.equal((await listAttempts(backend, otherId)).length, 1);
+  assert.equal((await listCourseEntries(backend, otherId)).length, 1);
+
+  await assert.rejects(importFiles(backend, courseId, [{ name: 'late.txt', bytes: original }]), /unknown course/);
+  await assert.rejects(extractDocument(backend, courseId, 'notes.txt', active.hash,
+    { instanceId: active.instanceId }), { name: 'ExtractionCancelled' });
+  await assert.rejects(appendAttempt(backend, courseId,
+    { id: 'late-attempt', ref: ownPage.ref, prompt: 'p', answer: 'a' }), /course is unavailable/);
+
+  // The deleted course's blobs are gone, including the shared hash under
+  // its own (courseId, hash) key; the other course keeps its own copy.
+  const blobs = await backend.transaction(['blobs'], {});
+  assert.equal((await blobs.getAll('blobs')).length, 1);
+  await blobs.done;
+});

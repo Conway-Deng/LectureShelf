@@ -49,6 +49,25 @@ body {
 .app[data-view="import"]:not([hidden]), .app[data-view="progress"]:not([hidden]) {
   grid-template-columns: minmax(12rem, 0.8fr) minmax(0, 2fr);
 }
+.app[data-view="courses"]:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+.course-dashboard-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.course-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+  list-style: none;
+  padding: 0;
+}
+.course-card h3 { margin-top: 0; }
+.course-card details { margin-top: 0.75rem; }
+.course-card summary { cursor: pointer; }
+.course-card details button { margin: 0.5rem 0.5rem 0 0; }
 .workspace-nav {
   grid-column: 1 / -1;
   display: flex;

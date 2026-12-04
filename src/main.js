@@ -9,6 +9,7 @@
 import { createIndexedDBBackend } from './shelf-indexeddb.mjs';
 import {
   applyCandidate,
+  deleteCourse,
   getActiveBytes,
   getVersionBytes,
   importFiles,
@@ -18,6 +19,7 @@ import {
   listVersions,
   MAX_BATCH,
   removeMaterial,
+  renameCourse,
   suggestCourseName,
 } from './shelf-import.mjs';
 import {
@@ -101,7 +103,7 @@ const els = {
   language: $('workspace-language'),
   studyEmpty: $('study-empty'),
 };
-const views = Object.fromEntries(['import', 'study', 'progress'].map((view) => [view, {
+const views = Object.fromEntries(['courses', 'import', 'study', 'progress'].map((view) => [view, {
   button: $(`nav-${view}`), panel: $(`${view}-view`),
 }]));
 const NEW_COURSE = 'new';
@@ -110,9 +112,11 @@ const state = {
   backend: null,
   courses: [],
   courseId: null,
+  courseMutation: false,
   libraryRequest: 0,
   pending: [],
   importAbort: null,
+  importTarget: null,
   language: 'en',
   selectedConcept: null,
   selectedConceptRevision: null,
@@ -128,8 +132,6 @@ const state = {
   extractKey: null,
   extractionQueue: new Map(),
   removing: new Set(),
-  manualView: false,
-  studyReady: false,
   // fileName -> activeHash snapshot per rendered course row. Kept in
   // sync on every refreshLibrary so operations are pinned to the exact
   // immutable version shown when the row rendered.
@@ -175,6 +177,7 @@ function clearError() {
 
 function showView(view) {
   els.app.dataset.view = view;
+  $('course-sidebar').hidden = view === 'courses';
   for (const [name, { button, panel }] of Object.entries(views)) {
     panel.hidden = name !== view;
     if (name === view) button.setAttribute('aria-current', 'page');
@@ -203,8 +206,7 @@ function renderImportCourses(selected = els.importCourse.value) {
     ? selected : state.courses.length ? '' : NEW_COURSE;
 }
 
-async function refreshCourses() {
-  state.courses = await listCourses(state.backend);
+function renderCourseChoices() {
   const prev = state.courseId;
   els.courseSelect.replaceChildren();
   if (state.courses.length === 0) {
@@ -220,6 +222,105 @@ async function refreshCourses() {
     state.courseId = kept ? kept.id : state.courses[0].id;
     els.courseSelect.value = state.courseId;
   }
+  renderImportCourses();
+  renderPending();
+  renderCourseCards();
+}
+
+async function refreshCourses() {
+  state.courses = await listCourses(state.backend);
+  renderCourseChoices();
+}
+
+function renderCourseCards() {
+  const list = $('course-cards');
+  list.replaceChildren();
+  $('courses-empty').hidden = state.courses.length > 0;
+  for (const course of state.courses) {
+    const card = studyText('li', '');
+    card.className = 'card course-card';
+    card.dataset.courseId = course.id;
+    const open = workspaceButton(t('Open course'), () => {
+      if (!state.courses.some(({ id }) => id === course.id)) return;
+      showView('study');
+      views.study.button.focus();
+      if (state.courseId === course.id) return;
+      els.courseSelect.value = course.id;
+      return onCourseSelectChange();
+    });
+    const manage = document.createElement('details');
+    manage.append(studyText('summary', t('Manage')),
+      workspaceButton(t('Rename'), () => onRenameCourse(course.id)),
+      workspaceButton(t('Delete'), () => onDeleteCourse(course.id)));
+    card.append(studyText('h3', courseLabel(course)), open, manage);
+    list.append(card);
+  }
+}
+
+async function onRenameCourse(courseId) {
+  const course = state.courses.find(({ id }) => id === courseId);
+  if (!course || state.courseMutation) return;
+  const name = globalThis.prompt(t('Course name'), course.name);
+  if (name === null) return;
+  clearError();
+  state.courseMutation = true;
+  try {
+    const renamed = await renameCourse(state.backend, courseId, name);
+    state.courses = state.courses.map((entry) => entry.id === courseId ? { ...entry, ...renamed } : entry)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    renderCourseChoices();
+    renderTutorContext();
+    if (els.app.dataset.view === 'courses') views.courses.button.focus();
+  } catch (error) {
+    showError(`${t('Could not rename course')} · ${error.message}`);
+  } finally {
+    state.courseMutation = false;
+  }
+}
+
+function discardCourseWork(courseId) {
+  if ((state.importTarget ?? els.importCourse.value) === courseId) resetImportQueue();
+  for (const [key, entry] of state.extractionQueue) {
+    if (entry.courseId === courseId) state.extractionQueue.delete(key);
+  }
+  if (state.extractKey?.courseId === courseId) {
+    state.extractKey.removed = true;
+    state.extractAbort.abort();
+  }
+  for (const records of [state.studyDrafts, state.studyForms]) {
+    for (const key of records.keys()) {
+      if (JSON.parse(key)[0] === courseId) records.delete(key);
+    }
+  }
+}
+
+async function onDeleteCourse(courseId) {
+  const course = state.courses.find(({ id }) => id === courseId);
+  if (!course || state.courseMutation) return;
+  const message = t('Delete “{course}”? Its saved materials, versions, indexed text and study progress will be removed from LectureShelf. Your original files on disk will be kept.')
+    .replace('{course}', () => courseLabel(course));
+  if (!globalThis.confirm(message)) return;
+  clearError();
+  state.courseMutation = true;
+  try {
+    await deleteCourse(state.backend, courseId);
+  } catch (error) {
+    showError(`${t('Could not delete course')} · ${error.message}`);
+    return;
+  } finally {
+    state.courseMutation = false;
+  }
+  const wasActive = state.courseId === courseId;
+  state.courses = state.courses.filter(({ id }) => id !== courseId);
+  discardCourseWork(courseId);
+  renderCourseChoices();
+  if (els.app.dataset.view === 'courses') {
+    (state.courses.length ? views.courses.button : $('add-materials')).focus();
+  }
+  if (!wasActive) return;
+  renderCandidates([]);
+  if (!state.courseId) showView('courses');
+  await refreshSelectedCourse(state.courseId);
 }
 
 async function refreshLibrary() {
@@ -378,7 +479,6 @@ function renderTutorContext() {
 function resetStudyWorkspace(courseId) {
   state.workspaceCourse = courseId;
   state.courseMap = null;
-  state.studyReady = false;
   state.fileButtons.clear();
   state.topicButtons.clear();
   els.chapterNav.hidden = !courseId;
@@ -713,7 +813,6 @@ async function refreshStudyPlan(courseId) {
     const map = await buildCourseMap(state.backend, courseId, previous);
     if (!isCurrent()) return;
     state.courseMap = map;
-    state.studyReady = map.files.length > 0;
     if (previous && previous.materialRevision !== map.materialRevision) resetTutor(courseId);
     const reader = state.readerTarget;
     const concept = !reader && state.selectedConcept;
@@ -749,7 +848,6 @@ async function refreshStudyPlan(courseId) {
       // is cleared, so a later successful reload can restore them.
       collectStudyDrafts('plan');
       state.courseMap = null;
-      state.studyReady = false;
       renderProgress(null, []);
       state.fileButtons.clear();
       state.topicButtons.clear();
@@ -918,6 +1016,7 @@ function sameExtractionVersion(entry, other) {
 }
 
 function queueExtraction(entry, force = false) {
+  if (!state.courses.some(({ id }) => id === entry.courseId)) return;
   const key = materialKey(entry);
   if (state.removing.has(key) || sameExtractionVersion(entry, runningExtractionFor(entry))) return;
   if (!force && sameExtractionVersion(entry, state.extractionQueue.get(key))) return;
@@ -1214,7 +1313,6 @@ async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurre
   state.tutorSelection = { type: 'file', courseId, fileName, hash, label: fileName };
   renderTutorContext();
   markStudySelection();
-  state.manualView = true;
   showView('study');
   els.concept.hidden = true;
   els.reader.hidden = false;
@@ -1489,6 +1587,7 @@ async function onConfirmImport() {
   const controller = new AbortController();
   const { signal } = controller;
   state.importAbort = controller;
+  state.importTarget = target;
   const redraw = () => { if (state.pending === queue) renderPending(); };
   const prepared = [];
   const files = [];
@@ -1530,22 +1629,24 @@ async function onConfirmImport() {
     }
   } finally {
     state.importAbort = null;
+    state.importTarget = null;
     renderPending();
   }
   if (result && !els.app.hidden) {
     const { courseId } = result;
-    for (const { fileName, hash, activeHash, instanceId } of [...result.imported, ...result.reused]) {
-      if (hash === activeHash) queueExtraction({ courseId, fileName, activeHash, instanceId });
-    }
     try {
       if (newCourseName) await refreshCourses();
+      if (!state.courses.some(({ id }) => id === courseId)) return;
+      for (const { fileName, hash, activeHash, instanceId } of [...result.imported, ...result.reused]) {
+        if (hash === activeHash) queueExtraction({ courseId, fileName, activeHash, instanceId });
+      }
       if (queue === state.pending) {
         state.courseId = courseId;
         els.courseSelect.value = courseId;
         renderImportCourses(courseId);
         renderPending();
         await refreshLibrary();
-        await refreshCandidates();
+        if (courseId === state.courseId) await refreshCandidates();
       }
     } catch (error) {
       if (courseId === state.courseId) showError(error.message);
@@ -1628,23 +1729,31 @@ async function onCandidateDecision({ courseId, fileName, hash }, activate) {
     if (activate && courseId === state.courseId) await refreshLibrary();
     if (activate) await drainExtractionQueue();
   } catch (error) {
-    showError(`Could not save version decision: ${error.message}`);
+    if (courseId === state.courseId) showError(`Could not save version decision: ${error.message}`);
+  }
+}
+
+async function refreshSelectedCourse(courseId) {
+  try {
+    await refreshLibrary();
+    if (courseId === state.courseId) await refreshCandidates();
+  } catch (error) {
+    if (courseId === state.courseId) showError(`Could not load course materials: ${error.message}`);
   }
 }
 
 async function onCourseSelectChange() {
   clearError();
   const courseId = els.courseSelect.value || null;
+  if (courseId && !state.courses.some(({ id }) => id === courseId)) {
+    els.courseSelect.value = state.courseId ?? '';
+    return;
+  }
   if (courseId !== state.courseId) {
     state.courseId = courseId;
     resetImportQueue();
   }
-  try {
-    await refreshLibrary();
-    await refreshCandidates();
-  } catch (error) {
-    showError(`Could not load course materials: ${error.message}`);
-  }
+  await refreshSelectedCourse(courseId);
   renderPending();
 }
 
@@ -1674,24 +1783,22 @@ async function init() {
       },
     });
     await refreshCourses();
-    renderImportCourses();
     await refreshLibrary();
     await refreshCandidates();
-    if (!state.manualView) showView(state.studyReady ? 'study' : 'import');
-    renderPending();
     els.app.hidden = false;
   } catch (error) {
     showError(error.name === 'BlockedError' ? error.message : `Local storage is unavailable in this browser: ${error.message}`);
   }
 }
 
-showView('import');
+showView('courses');
 for (const [view, { button }] of Object.entries(views)) {
-  button.addEventListener('click', () => {
-    state.manualView = true;
-    showView(view);
-  });
+  button.addEventListener('click', () => showView(view));
 }
+$('add-materials').addEventListener('click', () => {
+  showView('import');
+  $('import-heading').focus();
+});
 els.courseSelect.addEventListener('change', onCourseSelectChange);
 els.searchForm.addEventListener('submit', onSearchSubmit);
 els.searchQuery.addEventListener('input', () => invalidateSearch());
@@ -1746,12 +1853,9 @@ els.language.addEventListener('change', async () => {
   for (const [node, copy] of staticCopy) node.textContent = t(copy);
   renderTutorContext();
   resetTutor(state.courseId);
-  renderPending();
+  renderCourseChoices();
   if (!state.backend) return;
   try {
-    await refreshCourses();
-    renderImportCourses();
-    renderPending();
     await refreshLibrary();
   } catch (error) {
     showError(error.message);
