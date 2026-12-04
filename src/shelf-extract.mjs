@@ -175,44 +175,47 @@ export async function readExtraction(backend, courseId, fileName, hash, instance
 export async function listExtractedPages(backend, courseId, fileName, hash) {
   const txn = backend.transaction(['extractions', 'pages'], {});
   try {
-    const key = extractionKeyFor(courseId, fileName, hash);
-    const record = await txn.get('extractions', key);
-    const kind = kindForFileName(fileName);
-    const matchesVersion = (row) => row?.courseId === courseId && row.fileName === fileName && row.hash === hash;
-    if (!kind || !/^[a-f0-9]{64}$/.test(hash) || !matchesVersion(record) || record.key !== key
-        || record.kind !== kind || !Number.isSafeInteger(record.pageCount) || record.pageCount < 0
-        || !Number.isSafeInteger(record.nextPage) || record.nextPage < 1
-        || !(record.status === 'complete' && record.nextPage - 1 === record.pageCount
-          || kind === 'pdf-page' && record.status === 'in-progress' && record.nextPage <= record.pageCount)) {
-      await txn.done;
-      return { record: null, pages: [] };
-    }
-
-    const matchesPage = (page, number) => matchesVersion(page) && matchesVersion(page.ref)
-      && page.key === pageKeyFor(courseId, fileName, hash, number)
-      && page.number === number && page.ref.number === number && page.ref.kind === kind
-      && typeof page.text === 'string' && page.ref.text === page.text;
-    const pages = [];
-    const all = record.nextPage > 1 ? await txn.getAll('pages') : [];
-    const numbers = new Set();
-    for (const page of all) {
-      const number = page?.number;
-      if (Number.isSafeInteger(number) && number >= 1 && number < record.nextPage && matchesPage(page, number)) {
-        numbers.add(number);
-      }
-    }
-    // The stores use out-of-line keys. Verify each matching row also lives
-    // at its canonical storage key before returning it.
-    for (const number of numbers) {
-      const page = await txn.get('pages', pageKeyFor(courseId, fileName, hash, number));
-      if (matchesPage(page, number)) pages.push(page);
-    }
+    const result = await readCommittedPages(txn, courseId, fileName, hash);
     await txn.done;
-    return { record, pages: pages.sort((a, b) => a.number - b.number) };
+    return result;
   } catch (error) {
     await txn.abort?.();
     throw error;
   }
+}
+
+export async function readCommittedPages(txn, courseId, fileName, hash) {
+  const key = extractionKeyFor(courseId, fileName, hash);
+  const record = await txn.get('extractions', key);
+  const kind = kindForFileName(fileName);
+  const matchesVersion = (row) => row?.courseId === courseId && row.fileName === fileName && row.hash === hash;
+  if (!kind || !/^[a-f0-9]{64}$/.test(hash) || !matchesVersion(record) || record.key !== key
+      || record.kind !== kind || !Number.isSafeInteger(record.pageCount) || record.pageCount < 0
+      || !Number.isSafeInteger(record.nextPage) || record.nextPage < 1
+      || !(record.status === 'complete' && record.nextPage - 1 === record.pageCount
+        || kind === 'pdf-page' && record.status === 'in-progress' && record.nextPage <= record.pageCount)) {
+    return { record: null, pages: [] };
+  }
+
+  const matchesPage = (page, number) => matchesVersion(page) && matchesVersion(page.ref)
+    && page.key === pageKeyFor(courseId, fileName, hash, number)
+    && page.number === number && page.ref.number === number && page.ref.kind === kind
+    && typeof page.text === 'string' && page.ref.text === page.text;
+  const pages = [];
+  const all = record.nextPage > 1 ? await txn.getAll('pages') : [];
+  const numbers = new Set();
+  for (const page of all) {
+    const number = page?.number;
+    if (Number.isSafeInteger(number) && number >= 1 && number < record.nextPage && matchesPage(page, number)) {
+      numbers.add(number);
+    }
+  }
+  // Verify each matching row at its canonical out-of-line key.
+  for (const number of numbers) {
+    const page = await txn.get('pages', pageKeyFor(courseId, fileName, hash, number));
+    if (matchesPage(page, number)) pages.push(page);
+  }
+  return { record, pages: pages.sort((a, b) => a.number - b.number) };
 }
 
 // A stored ref keeps resolving through its own immutable hash even after

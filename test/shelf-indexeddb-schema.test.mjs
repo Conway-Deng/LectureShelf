@@ -16,7 +16,7 @@ import { setImmediate } from 'node:timers/promises';
 import { ensureCourse, importFiles } from '../src/shelf-import.mjs';
 import { extractDocument } from '../src/shelf-extract.mjs';
 import { createIndexedDBBackend, SCHEMA_VERSION, STORES } from '../src/shelf-indexeddb.mjs';
-import { appendAttempt, buildStudyPath, listAttempts } from '../src/shelf-study.mjs';
+import { appendAttempt, buildCourseMap, buildStudyPath, confirmAttempt, listAttempts, studyProgress } from '../src/shelf-study.mjs';
 
 const clone = (value) =>
   value === undefined ? undefined : globalThis.structuredClone(value);
@@ -336,11 +336,15 @@ test('study writes commit once per ID, roll back on failure, and survive reopeni
   await assert.rejects(appendAttempt(failingBackend, courseId, { id: 'two', ref, prompt, answer: 'rollback' }), /transaction aborted/);
   assert.deepEqual(await listAttempts(backend, courseId), [first]);
   const second = await appendAttempt(backend, courseId, { id: 'two', ref, prompt, answer: 'The net torque is zero.' });
+  await assert.rejects(confirmAttempt(failingBackend, courseId, second.id), /transaction aborted/);
+  const studied = await confirmAttempt(backend, courseId, second.id);
   backend.close();
 
   const reopened = await createIndexedDBBackend();
   const attempts = await listAttempts(reopened, courseId);
-  assert.deepEqual(attempts.sort((a, b) => a.id.localeCompare(b.id)), [first, second]);
+  assert.deepEqual(attempts.sort((a, b) => a.id.localeCompare(b.id)), [first, studied]);
+  assert.deepEqual(studyProgress(await buildCourseMap(reopened, courseId), attempts),
+    { studied: 1, available: 1, percent: 100, remaining: [], next: null });
   assert.deepEqual(await listAttempts(reopened, otherId), []);
   reopened.close();
 });

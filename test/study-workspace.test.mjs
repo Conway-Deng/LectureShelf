@@ -1,16 +1,122 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBackend } from './backend/node-backend.mjs';
-import { extractDocument, loadPdfDocument, resolveSourceRef } from '../src/shelf-extract.mjs';
+import { extractDocument, loadPdfDocument, pageKeyFor, resolveSourceRef } from '../src/shelf-extract.mjs';
 import { applyCandidate, ensureCourse, getVersionBytes, importFiles, removeMaterial } from '../src/shelf-import.mjs';
-import { buildCourseMap } from '../src/shelf-study.mjs';
+import { appendAttempt, buildCourseMap, confirmAttempt, listAttempts, studyProgress } from '../src/shelf-study.mjs';
 
 const bytes = (text) => new TextEncoder().encode(text);
+const progressFor = async (backend, courseId) => studyProgress(
+  await buildCourseMap(backend, courseId), await listAttempts(backend, courseId),
+);
 
 async function addFile(backend, courseId, fileName, text) {
   const { imported, candidates } = await importFiles(backend, courseId, [{ name: fileName, bytes: bytes(text) }]);
   return (imported[0] ?? candidates[0]).hash;
 }
+
+test('only explicit self-checks for current course concepts count towards progress', async () => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Ecology');
+  const { courseId: other } = await ensureCourse(backend, 'Botany');
+  assert.deepEqual(await progressFor(backend, courseId), { studied: 0, available: 0, percent: 0, remaining: [], next: null });
+  await assert.rejects(confirmAttempt(backend, courseId), /attempt ID is required/);
+
+  const fileName = 'Field notes.md';
+  const text = '# Pools\nWater remains at low tide.\n## Grasses\nCordgrass tolerates salt.';
+  const hash = await addFile(backend, courseId, fileName, text);
+  await extractDocument(backend, courseId, fileName, hash);
+  await extractDocument(backend, other, fileName, await addFile(backend, other, fileName, text));
+  const [pools, grasses] = (await buildCourseMap(backend, courseId)).chapters[0].concepts;
+  const save = (id, concept) => appendAttempt(backend, courseId, { ...concept, id, answer: 'My explanation.' });
+
+  const legacy = { id: 'legacy', courseId, ref: pools.ref, prompt: pools.prompt, answer: 'Older answer.', createdAt: '2000-01-01T00:00:00.000Z' };
+  const txn = backend.transaction(['attempts']);
+  await txn.put('attempts', JSON.stringify([courseId, legacy.id]), legacy);
+  await txn.done;
+  await assert.rejects(confirmAttempt(backend, courseId, legacy.id), /unavailable/);
+  await save('pools', pools);
+  const pendingGrasses = await save('grasses', grasses);
+  assert.equal((await progressFor(backend, courseId)).studied, 0);
+  await assert.rejects(confirmAttempt(backend, other, 'pools'), /unavailable/);
+  const confirmed = await confirmAttempt(backend, courseId, 'pools');
+  assert.ok(confirmed.confirmedAt);
+  assert.deepEqual(await confirmAttempt(backend, courseId, 'pools'), confirmed);
+  await save('second-pools', pools);
+  await confirmAttempt(backend, courseId, 'second-pools');
+  assert.deepEqual(await progressFor(backend, courseId), { studied: 1, available: 2, percent: 50, remaining: [grasses], next: grasses });
+  assert.equal((await progressFor(backend, other)).studied, 0);
+
+  const changed = await addFile(backend, courseId, fileName, text.replace('tolerates salt', 'spreads by rhizomes'));
+  assert.equal((await progressFor(backend, courseId)).studied, 1);
+  await save('while-pending', grasses);
+  await applyCandidate(backend, courseId, fileName, changed);
+  assert.equal((await progressFor(backend, courseId)).available, 0);
+  await assert.rejects(save('retired-source', grasses), /out of date/);
+  await assert.rejects(confirmAttempt(backend, courseId, pendingGrasses.id), /out of date/);
+  await extractDocument(backend, courseId, fileName, changed);
+  const revised = await progressFor(backend, courseId);
+  assert.equal(revised.studied, 1, 'unchanged range keeps its confirmation across file versions');
+  assert.equal(revised.next.title, 'Grasses');
+  assert.notEqual(revised.next.revision, grasses.revision);
+  await assert.rejects(save('retired-revision', { ...revised.next, revision: grasses.revision }), /out of date/);
+  await save('revised-grasses', revised.next);
+  await confirmAttempt(backend, courseId, 'revised-grasses');
+  assert.deepEqual(await progressFor(backend, courseId), { studied: 2, available: 2, percent: 100, remaining: [], next: null });
+
+  const replacedPools = await addFile(backend, courseId, fileName, text.replace('Water remains at low tide.', 'Pools drain at low tide.'));
+  await applyCandidate(backend, courseId, fileName, replacedPools);
+  await extractDocument(backend, courseId, fileName, replacedPools);
+  assert.equal((await progressFor(backend, courseId)).studied, 0);
+  await removeMaterial(backend, courseId, fileName);
+  assert.equal((await progressFor(backend, courseId)).next, null);
+  await assert.rejects(confirmAttempt(backend, courseId, 'revised-grasses'), /out of date/);
+  assert.deepEqual(await listAttempts(backend, courseId, { revision: grasses.revision }),
+    (await listAttempts(backend, courseId)).filter(({ id }) => ['grasses', 'while-pending'].includes(id)));
+  assert.deepEqual((await listAttempts(backend, courseId)).find(({ id }) => id === legacy.id), legacy);
+  assert.equal((await progressFor(backend, other)).available, 2);
+});
+
+test('saving and confirming recheck the entire concept inside the writing transaction', async () => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Cell biology');
+  const fileName = 'Cells.md';
+  const hash = await addFile(backend, courseId, fileName, '# Membrane\nLipid bilayer\nTransport\nChannels\nTail detail');
+  await extractDocument(backend, courseId, fileName, hash);
+  const [concept] = (await buildCourseMap(backend, courseId)).chapters[0].concepts;
+  assert.ok(concept.passages.every(({ ref }) => ref.number !== 5));
+  const input = { ...concept, id: 'draft', answer: 'My explanation.' };
+  const saved = await appendAttempt(backend, courseId, input);
+  const key = pageKeyFor(courseId, fileName, hash, 5);
+
+  function editAfterRead(text) {
+    let edited = false;
+    return {
+      transaction(stores, options) {
+        const txn = backend.transaction(stores, options);
+        return { get: txn.get, getAll: txn.getAll, put: txn.put, abort: txn.abort,
+          get done() {
+            return txn.done.then(async () => {
+              if (edited) return;
+              edited = true;
+              const edit = backend.transaction(['pages']);
+              const page = await edit.get('pages', key);
+              await edit.put('pages', key, { ...page, text, ref: { ...page.ref, text } });
+              await edit.done;
+            });
+          },
+        };
+      },
+    };
+  }
+
+  await assert.rejects(appendAttempt(editAfterRead('Edited tail'), courseId, { ...input, id: 'too-late' }), /out of date/);
+  const [changed] = (await buildCourseMap(backend, courseId)).chapters[0].concepts;
+  assert.notEqual(changed.revision, concept.revision);
+  const updated = await appendAttempt(backend, courseId, { ...changed, id: 'updated', answer: input.answer });
+  await assert.rejects(confirmAttempt(editAfterRead('Edited again'), courseId, updated.id), /out of date/);
+  assert.deepEqual((await listAttempts(backend, courseId)).sort((a, b) => a.id.localeCompare(b.id)), [saved, updated]);
+});
 
 test('course map orders files and topics, reports partial coverage and preserves committed source identity', async () => {
   const backend = await createBackend();

@@ -34,7 +34,7 @@ import {
   refId,
   search as literalSearch,
 } from './shelf-search.mjs';
-import { appendAttempt, buildCourseMap, listAttempts } from './shelf-study.mjs';
+import { appendAttempt, buildCourseMap, confirmAttempt, listAttempts, studyProgress } from './shelf-study.mjs';
 import { setupTutor } from './shelf-tutor-ui.mjs';
 import { TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
 import { workspaceText } from './shelf-workspace-language.mjs';
@@ -73,6 +73,9 @@ const els = {
   studyOutline: $('study-outline'),
   studyHistoryStatus: $('study-history-status'),
   studyHistory: $('study-history'),
+  progressSummary: $('progress-summary'),
+  progressNext: $('progress-next'),
+  progressRemaining: $('progress-remaining'),
   chapterNav: $('chapter-nav'),
   studyFiles: $('study-files'),
   studyTopics: $('study-topics'),
@@ -112,6 +115,7 @@ const state = {
   importAbort: null,
   language: 'en',
   selectedConcept: null,
+  selectedConceptRevision: null,
   tutorSelection: null,
   selection: null,
   readerTarget: null,
@@ -134,10 +138,7 @@ const state = {
   searchRequests: createSearchRequests(),
   studyPlanRequest: 0,
   studyHistoryRequest: 0,
-  // In-progress study answers, keyed by the immutable source identity
-  // (course, file name, version hash, reference kind, page/line number).
-  // studyForms tracks the rendered controls so drafts can be read
-  // before any DOM replacement.
+  // Drafts and rendered controls stay scoped to their practice revision.
   studyDrafts: new Map(),
   studyForms: new Map(),
   studySaving: new Set(),
@@ -305,12 +306,12 @@ function renderSearchScope(courseId, entries) {
   els.searchSection.hidden = entries.length === 0;
 }
 
-function appendReferenceActions(item, ref, anchor, isCurrent) {
+function appendReferenceActions(item, ref, anchor, isCurrent, { openLabel = 'Open source', returnToQuiz } = {}) {
   const open = document.createElement('button');
   open.type = 'button';
   open.className = 'secondary';
-  open.textContent = t('Open source');
-  open.addEventListener('click', () => onOpenReference(ref, anchor, isCurrent));
+  open.textContent = t(openLabel);
+  open.addEventListener('click', () => onOpenReference(ref, anchor, isCurrent, returnToQuiz));
   const original = document.createElement('button');
   original.type = 'button';
   original.className = 'secondary';
@@ -340,10 +341,12 @@ function markStudySelection() {
 }
 
 function clearStudySelection() {
+  collectStudyDrafts('quiz');
   state.selection?.abort();
   state.selection = null;
   state.readerTarget = null;
   state.selectedConcept = null;
+  state.selectedConceptRevision = null;
   state.tutorSelection = null;
   els.reader.hidden = true;
   els.readerControls.replaceChildren();
@@ -406,19 +409,29 @@ function workspaceButton(title, action) {
   return button;
 }
 
+function conceptForRef(map, ref) {
+  return map?.chapters.flatMap(({ concepts }) => concepts).find((concept) =>
+    concept.ref.fileName === ref.fileName && concept.ref.courseId === ref.courseId
+    && concept.ref.hash === ref.hash && concept.ref.kind === ref.kind
+    && ref.number >= concept.from && ref.number <= concept.to);
+}
+
 function chapterButton(title, ref, isCurrent, { type = 'concept', from = ref.number, to = ref.number, passages = [] } = {}) {
-  return workspaceButton(title, async () => {
+  async function select(showQuiz = false) {
     if (!isCurrent() || ref.courseId !== state.courseId) return;
     const signal = beginStudySelection();
     const { courseId, fileName, hash } = ref;
     state.tutorSelection = { type, courseId, fileName, hash, from, to, label: title };
     renderTutorContext();
-    const active = () => !signal.aborted && ref.courseId === state.courseId && isCurrent();
+    const exercise = type === 'concept' && conceptForRef(state.courseMap, ref);
+    const active = () => !signal.aborted && ref.courseId === state.courseId && isCurrent()
+      && (!exercise || conceptForRef(state.courseMap, ref)?.revision === exercise.revision);
     try {
       const resolved = await resolveSourceRef(state.backend, ref);
       if (!active()) return;
       if (!resolved) throw new Error('The original passage is unavailable.');
       state.selectedConcept = resolved.ref;
+      state.selectedConceptRevision = exercise?.revision ?? null;
       renderTutorContext();
       markStudySelection();
       els.conceptEmpty.hidden = true;
@@ -431,25 +444,41 @@ function chapterButton(title, ref, isCurrent, { type = 'concept', from = ref.num
         els.conceptContent.append(studyText('blockquote', excerpt), source);
         appendReferenceActions(els.conceptContent, passage.ref, source, active);
       }
-      const exercise = () => {
-        const file = state.courseMap?.studyPath.find(({ fileName }) => fileName === ref.fileName);
-        const step = file?.steps.find(({ ref: source, from, to }) => source.hash === ref.hash
-          && ref.number >= from && ref.number <= to);
-        return step && state.studyForms.get(studyDraftKey(step.ref));
-      };
-      if (exercise()) {
-        els.conceptContent.append(workspaceButton(t('Open quiz'), () => {
+      if (exercise) {
+        const quiz = document.createElement('ul');
+        quiz.className = 'study-steps';
+        const showPractice = async () => {
           if (!active()) return;
-          els.studyPractice.open = true;
-          exercise()?.answer.focus?.();
-        }));
+          if (!quiz.children.length) {
+            const key = studyDraftKey(exercise.ref, exercise.revision, 'quiz');
+            quiz.append(renderStudyStep(exercise, active, 'quiz', () => {
+              if (conceptForRef(state.courseMap, ref)?.revision === exercise.revision) return select(true);
+              showError(t('This practice is out of date. Open the active concept and try again.'));
+            }));
+            const controls = state.studyForms.get(key);
+            controls.answer.focus?.();
+            try {
+              const attempts = await listAttempts(state.backend, courseId, { revision: exercise.revision });
+              const latest = attempts.find((attempt) => refId(attempt.ref) === refId(exercise.ref));
+              if (active() && latest && !controls.attempt && !controls.save.disabled) controls.showAnswer(latest);
+            } catch (error) {
+              if (active()) showError(`${t('Could not load answer history.')} ${error.message}`);
+            }
+          } else {
+            state.studyForms.get(studyDraftKey(exercise.ref, exercise.revision, 'quiz'))?.answer.focus?.();
+          }
+        };
+        els.conceptContent.append(workspaceButton(t('Quiz me'), showPractice), quiz);
+        if (showQuiz) await showPractice();
       }
+      if (!active()) return;
       els.conceptAsk.hidden = $('tutor-preview-form').hidden;
-      heading.focus?.();
+      if (!showQuiz) heading.focus?.();
     } catch (error) {
       if (active()) showError(error.message);
     }
-  });
+  }
+  return workspaceButton(title, () => select());
 }
 
 function renderMockChapters(outline, snapshot) {
@@ -534,28 +563,27 @@ function resetStudy(courseId) {
   els.study.hidden = !courseId;
   els.studyOutline.replaceChildren();
   els.studyHistory.replaceChildren();
+  renderProgress(null, []);
   els.studyStatus.textContent = courseId ? t('Loading study plan…') : '';
   els.studyHistoryStatus.textContent = courseId ? '' : t('Saved answers will appear here.');
 }
 
-// Draft identity: course, file name, version hash, reference kind and
-// page/line number. Titles and section bounds may change between redraws,
-// but this key pins the exercise to the exact immutable source it cites.
-function studyDraftKey(ref, courseId = state.courseId) {
-  return JSON.stringify([courseId, ref.fileName, ref.hash, ref.kind, ref.number]);
+function studyDraftKey(ref, revision, mode) {
+  return JSON.stringify([ref.courseId, ref.fileName, ref.hash, revision, mode]);
 }
 
 // Read every open draft from the live textareas before the outline is
 // replaced. An emptied answer drops its key so it stays cleared.
-function collectStudyDrafts() {
-  for (const [key, { answer }] of state.studyForms) {
+function collectStudyDrafts(mode) {
+  for (const [key, { answer, mode: formMode }] of state.studyForms) {
+    if (mode && mode !== formMode) continue;
     if (typeof answer?.value === 'string' && answer.value.trim()) {
       state.studyDrafts.set(key, answer.value);
     } else {
       state.studyDrafts.delete(key);
     }
+    state.studyForms.delete(key);
   }
-  state.studyForms.clear();
 }
 
 function studyText(tag, content) {
@@ -564,18 +592,18 @@ function studyText(tag, content) {
   return element;
 }
 
-function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
+function renderStudyStep({ title, ref, from, to, prompt, revision, passages }, isCurrent, mode = 'plan', returnToQuiz) {
   const item = document.createElement('li');
   const source = from === to ? locationText(ref)
     : `${t('Lines')} ${from}–${to} · ${t('exercise on line')} ${ref.number}`;
   const location = studyText('p', `${title} · ${source}`);
   item.append(location);
-  appendReferenceActions(item, ref, location, isCurrent);
+  appendReferenceActions(item, ref, location, isCurrent, { returnToQuiz });
 
   const form = document.createElement('form');
   const label = document.createElement('label');
   const answer = document.createElement('textarea');
-  const draftKey = studyDraftKey(ref);
+  const draftKey = studyDraftKey(ref, revision, mode);
   answer.required = true;
   answer.rows = 3;
   answer.value = state.studyDrafts.get(draftKey) ?? '';
@@ -589,13 +617,58 @@ function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
   const feedback = document.createElement('p');
   feedback.className = 'study-answer-feedback';
   feedback.setAttribute('role', 'status');
-  const controls = { answer, save, feedback };
+  const review = document.createElement('div');
+  const controls = { answer, save, feedback, mode, isCurrent, attempt: null, showAnswer };
   state.studyForms.set(draftKey, controls);
+  const currentControls = () => {
+    const current = state.studyForms.get(draftKey);
+    return current?.isCurrent() ? current : null;
+  };
+  const refreshProgress = () => {
+    if (ref.courseId === state.courseId && !els.app.hidden) return refreshStudyHistory(ref.courseId);
+  };
+  function showAnswer(attempt) {
+    controls.attempt = attempt;
+    const instruction = t('Compare your explanation with the cited passage and check that your detail appears there. Self-check · ungraded');
+    feedback.textContent = `${t('Answer saved.')} ${instruction}${mode === 'plan' ? `\n\n${attempt.ref.text}` : ''}`;
+    review.replaceChildren();
+    if (mode === 'quiz') {
+      review.append(studyText('h4', t('Saved answer')), studyText('p', attempt.answer));
+    }
+    review.append(studyText('h4', t('Reference points from your material')));
+    for (const { ref: citation, text } of passages) {
+      if (mode === 'quiz' || refId(citation) !== refId(attempt.ref)) {
+        review.append(studyText('blockquote', text.length > 900 ? `${text.slice(0, 900)}…` : text));
+      }
+      const source = studyText('p', `${citation.fileName} · ${locationText(citation)}`);
+      review.append(source);
+      appendReferenceActions(review, citation, source, isCurrent, { openLabel: 'Open original', returnToQuiz });
+    }
+    const studied = studyText('p', attempt.confirmedAt ? t('Studied · self-assessed') : '');
+    studied.setAttribute('role', 'status');
+    const mark = workspaceButton(t('Mark as studied'), async () => {
+      if (!isCurrent() || mark.disabled || controls.attempt?.id !== attempt.id) return;
+      mark.disabled = true;
+      try {
+        const confirmed = await confirmAttempt(state.backend, ref.courseId, attempt.id);
+        const current = currentControls();
+        if (current?.attempt?.id === attempt.id) current.showAnswer(confirmed);
+        await refreshProgress();
+      } catch (error) {
+        if (isCurrent() && controls.attempt?.id === attempt.id) {
+          mark.disabled = false;
+          studied.textContent = `${t('Could not mark as studied.')} ${error.message}`;
+        }
+      }
+    });
+    if (!attempt.confirmedAt) review.append(mark);
+    review.append(studied);
+  }
   if (state.studySaving.has(draftKey)) {
     answer.disabled = save.disabled = true;
     feedback.textContent = t('Saving answer…');
   }
-  form.append(label, save, feedback);
+  form.append(label, save, feedback, review);
   item.append(form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -607,28 +680,27 @@ function renderStudyStep({ title, ref, from, to, prompt }, isCurrent) {
     let saved;
     try {
       saved = await appendAttempt(state.backend, ref.courseId, {
-        id: globalThis.crypto.randomUUID(), ref, prompt: question, answer: submitted,
+        id: globalThis.crypto.randomUUID(), ref, prompt: question, answer: submitted, revision,
       });
       state.studyDrafts.delete(draftKey);
-      const current = state.studyForms.get(draftKey);
+      const current = currentControls();
       if (current) {
         current.answer.value = '';
-        const instruction = t('Compare your explanation with the cited passage and check that your detail appears there. Self-check · ungraded');
-        current.feedback.textContent = `${t('Answer saved.')} ${instruction}\n\n${saved.ref.text}`;
+        current.showAnswer(saved);
       }
     } catch (error) {
-      const current = state.studyForms.get(draftKey);
+      const current = currentControls();
       if (ref.courseId === state.courseId) state.studyDrafts.set(draftKey, submitted);
       if (current) {
         current.answer.value = submitted;
-        current.feedback.textContent = 'Could not save answer. ' + error.message;
+        current.feedback.textContent = `${t('Could not save answer.')} ${error.message}`;
       }
     } finally {
       state.studySaving.delete(draftKey);
-      const current = state.studyForms.get(draftKey);
+      const current = currentControls();
       if (current) current.save.disabled = current.answer.disabled = false;
     }
-    if (saved && ref.courseId === state.courseId && !els.app.hidden) await refreshStudyHistory(ref.courseId);
+    if (saved) await refreshProgress();
   });
   return item;
 }
@@ -646,7 +718,8 @@ async function refreshStudyPlan(courseId) {
     const reader = state.readerTarget;
     const concept = !reader && state.selectedConcept;
     if (reader && !map.files.some(({ fileName, hash }) => fileName === reader.fileName && (reader.pinned || hash === reader.hash))
-        || concept && !map.files.some(({ fileName, hash }) => fileName === concept.fileName && hash === concept.hash)) {
+        || concept && (!map.files.some(({ fileName, hash }) => fileName === concept.fileName && hash === concept.hash)
+          || state.selectedConceptRevision && conceptForRef(map, concept)?.revision !== state.selectedConceptRevision)) {
       clearStudySelection();
       changeTutorContext();
     }
@@ -655,7 +728,7 @@ async function refreshStudyPlan(courseId) {
     markStudySelection();
     // Read the current drafts before any input box is replaced; each
     // rendered step below restores its own draft (renderStudyStep).
-    collectStudyDrafts();
+    collectStudyDrafts('plan');
     els.studyOutline.replaceChildren();
     for (const { fileName, steps } of map.studyPath) {
       const file = document.createElement('li');
@@ -674,9 +747,10 @@ async function refreshStudyPlan(courseId) {
     if (isCurrent()) {
       // Read the drafts out of the replaced textareas before the outline
       // is cleared, so a later successful reload can restore them.
-      collectStudyDrafts();
+      collectStudyDrafts('plan');
       state.courseMap = null;
       state.studyReady = false;
+      renderProgress(null, []);
       state.fileButtons.clear();
       state.topicButtons.clear();
       clearStudySelection();
@@ -736,15 +810,45 @@ function renderStudyTopics({ chapters, courseId }) {
   }
 }
 
+function renderProgress(map, history) {
+  els.progressSummary.textContent = '';
+  els.progressNext.replaceChildren();
+  els.progressRemaining.replaceChildren();
+  if (!map) return;
+  const { studied, available, percent, remaining, next } = studyProgress(map, history);
+  els.progressSummary.textContent = t('{studied}/{available} topics studied ({percent}%)')
+    .replace('{studied}', studied).replace('{available}', available).replace('{percent}', percent);
+  const openTopic = ({ id, title, ref }) => workspaceButton(`${title} · ${ref.fileName}`, () => {
+    if (state.courseMap !== map || state.courseId !== map.courseId) return;
+    const button = state.topicButtons.get(id);
+    if (!button) return;
+    showView('study');
+    setStudyMode('topics');
+    return button.click();
+  });
+  if (next) els.progressNext.append(studyText('h3', t('Next topic')), openTopic(next));
+  for (const concept of remaining) {
+    const item = document.createElement('li');
+    item.append(openTopic(concept));
+    els.progressRemaining.append(item);
+  }
+  if (!remaining.length) {
+    els.progressRemaining.append(studyText('li', t(available ? 'All current topics studied.' : 'No topics available yet.')));
+  }
+}
+
 async function refreshStudyHistory(courseId) {
   const request = ++state.studyHistoryRequest;
   const isCurrent = () => request === state.studyHistoryRequest && courseId === state.courseId;
   try {
     const history = await listAttempts(state.backend, courseId);
     if (!isCurrent()) return;
+    const map = state.courseMap;
+    renderProgress(map, history);
+    const currentRevisions = new Set(map?.chapters.flatMap(({ concepts }) => concepts.map(({ revision }) => revision)));
     els.studyHistory.replaceChildren();
     const references = new Map();
-    for (const { ref, prompt, answer, createdAt } of history) {
+    for (const { ref, prompt, answer, createdAt, revision, confirmedAt } of history) {
       const key = JSON.stringify([ref.fileName, ref.hash]);
       if (!references.has(key)) {
         const { pages } = await listExtractedPages(state.backend, courseId, ref.fileName, ref.hash);
@@ -760,12 +864,17 @@ async function refreshStudyHistory(courseId) {
       response.className = 'study-answer';
       item.append(location, time, studyText('p', prompt), response);
       if (available) appendReferenceActions(item, ref, location, isCurrent);
-      else item.append(studyText('p', t('Source unavailable in this course')));
+      if (revision) {
+        const label = !confirmedAt ? 'Saved · ungraded' : currentRevisions.has(revision)
+          ? 'Studied · self-assessed' : 'Previously studied · self-assessed';
+        item.append(studyText('p', t(label)));
+      }
+      if (!available) item.append(studyText('p', t('Source unavailable in this course')));
       els.studyHistory.append(item);
     }
     els.studyHistoryStatus.textContent = history.length ? '' : t('Saved answers will appear here.');
   } catch (error) {
-    if (isCurrent()) els.studyHistoryStatus.textContent = `Could not load answer history. ${error.message}`;
+    if (isCurrent()) els.studyHistoryStatus.textContent = `${t('Could not load answer history.')} ${error.message}`;
   }
 }
 
@@ -1090,12 +1199,12 @@ function onCancelExtraction(entry, li) {
   setEntryStatus(li, 'Cancelling\u2026 waiting for the loader to release.');
 }
 
-async function onOpenReference(ref, anchor, isCurrent = () => true) {
+async function onOpenReference(ref, anchor, isCurrent = () => true, returnToQuiz) {
   if (!isCurrent() || ref.courseId !== state.courseId) return;
-  return openOriginal(ref, { ref, anchor, isCurrent });
+  return openOriginal(ref, { ref, anchor, isCurrent, returnToQuiz });
 }
 
-async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurrent = () => true } = {}) {
+async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurrent = () => true, returnToQuiz } = {}) {
   if (courseId !== state.courseId || !isCurrent()) return;
   clearError();
   const signal = beginStudySelection();
@@ -1113,6 +1222,9 @@ async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurre
   els.readerHeading.focus?.();
   els.readerStatus.textContent = t('Loading original…');
   els.readerControls.append(workspaceButton(t('Download original'), () => downloadOriginal({ courseId, fileName }, hash, active)));
+  if (returnToQuiz) {
+    els.readerControls.append(workspaceButton(t('Back to quiz'), () => { if (active()) return returnToQuiz(); }));
+  }
   const getBytes = () => getVersionBytes(state.backend, courseId, fileName, hash);
   let locationRequest = 0;
   function updateContext(start, end) {

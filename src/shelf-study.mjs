@@ -1,7 +1,11 @@
-import { nowStamp, sha256Hex } from './shelf-core.mjs';
-import { resolveSourceRef } from './shelf-extract.mjs';
+import { entryKeyFor, nowStamp, sha256Hex } from './shelf-core.mjs';
+import { readCommittedPages } from './shelf-extract.mjs';
 import { validateBackend } from './shelf-import.mjs';
-import { loadCommittedPages, refId, selectTargets } from './shelf-search.mjs';
+import { refId } from './shelf-search.mjs';
+
+const materialStores = ['courses', 'entries', 'extractions', 'pages'];
+const attemptStores = [...materialStores, 'attempts'];
+const encoder = new TextEncoder();
 
 function headingFor({ ref, text }) {
   const [firstLine, nextLine] = text.trim().split('\n', 2);
@@ -19,8 +23,7 @@ export function studyLocation(ref) {
 }
 
 export async function buildStudyPath(backend, courseId) {
-  const { targets } = await selectTargets(backend, courseId);
-  return studyPathFromDocs(await loadCommittedPages(backend, courseId, targets));
+  return (await buildCourseMap(backend, courseId)).studyPath;
 }
 
 function studyPathFromDocs(docs) {
@@ -70,14 +73,17 @@ function compareFiles(a, b) {
     || (a.fileName < b.fileName ? -1 : Number(a.fileName > b.fileName));
 }
 
-function chaptersFromPath(path, docs) {
-  const passagesByFile = new Map();
-  for (const doc of docs) {
-    const fileName = doc.ref.fileName;
-    if (!passagesByFile.has(fileName)) passagesByFile.set(fileName, new Map());
-    passagesByFile.get(fileName).set(doc.ref.number, doc);
+function conceptSnapshot({ ref, from, to }, passages) {
+  const rows = [];
+  for (let number = from; number <= to; number++) {
+    if (passages.has(number)) rows.push([number, passages.get(number).text]);
   }
+  // An unchanged range retains its progress when another concept is edited.
+  // The active source hash is checked separately when writing answers.
+  return JSON.stringify([ref.courseId, ref.fileName, ref.kind, ref.number, from, to, rows]);
+}
 
+async function chaptersFromPath(path, passagesByFile) {
   const chapters = [];
   for (const { fileName, steps } of path) {
     const passages = passagesByFile.get(fileName);
@@ -93,13 +99,15 @@ function chaptersFromPath(path, docs) {
       }
       const representatives = [passages.get(step.ref.number)];
       for (let number = step.ref.number + 1; number <= step.to && representatives.length < 3; number++) {
-        if (passages.has(number)) representatives.push(passages.get(number));
+        const passage = passages.get(number);
+        if (passage?.text.trim()) representatives.push(passage);
       }
+      step.revision = await sha256Hex(encoder.encode(conceptSnapshot(step, passages)));
+      step.passages = representatives;
       chapter.concepts.push({
         ...step,
         id: refId(step.ref),
         title: step.title === fileName ? studyLocation(step.ref) : step.title,
-        passages: representatives,
       });
     }
   }
@@ -107,11 +115,29 @@ function chaptersFromPath(path, docs) {
 }
 
 export async function buildCourseMap(backend, courseId, previous = null) {
-  const { targets } = await selectTargets(backend, courseId);
-  const { docs, coverage: files } = await loadCommittedPages(backend, courseId, targets.sort(compareFiles), { withCoverage: true });
-  const passages = docs.filter(({ text }) => text.trim());
-  const materialRevision = await sha256Hex(new TextEncoder().encode(JSON.stringify(
-    [courseId, passages.map(({ id, text }) => [id, text])],
+  validateBackend(backend);
+  if (typeof courseId !== 'string' || !courseId.trim()) throw new TypeError('A course ID is required.');
+  const { files, docs, passagesByFile } = await studyTransaction(backend, materialStores, async (txn) => {
+    if (!await txn.get('courses', courseId)) throw new Error(`unknown course: ${courseId}`);
+    const entries = (await txn.getAll('entries')).filter((entry) => entry?.courseId === courseId
+      && typeof entry.fileName === 'string' && /^[a-f0-9]{64}$/.test(entry.activeHash));
+    const files = [];
+    const docs = [];
+    const passagesByFile = new Map();
+    for (const { fileName, activeHash: hash } of entries.sort(compareFiles)) {
+      const { record, pages } = await readCommittedPages(txn, courseId, fileName, hash);
+      const complete = record?.status === 'complete' && record.pageCount === pages.length;
+      const hasText = pages.some(({ text }) => text.trim());
+      files.push({ courseId, fileName, hash, committed: pages.length, total: record?.pageCount ?? null,
+        status: !record ? 'unindexed' : !complete ? 'partial' : hasText ? 'indexed' : 'empty' });
+      const passages = pages.map(({ ref, text }) => ({ id: refId(ref), ref, text }));
+      for (const passage of passages) docs.push(passage);
+      passagesByFile.set(fileName, new Map(passages.map((passage) => [passage.ref.number, passage])));
+    }
+    return { files, docs, passagesByFile };
+  });
+  const materialRevision = await sha256Hex(encoder.encode(JSON.stringify(
+    [courseId, docs.map(({ id, text }) => [id, text])],
   )));
   const coverage = { total: files.length, indexed: 0, partial: 0, empty: 0, unindexed: 0 };
   for (const { status } of files) coverage[status]++;
@@ -119,11 +145,47 @@ export async function buildCourseMap(backend, courseId, previous = null) {
   if (previous?.courseId === courseId && previous.materialRevision === materialRevision) {
     return { ...previous, files, coverage };
   }
-  const studyPath = studyPathFromDocs(passages);
-  return { courseId, files, chapters: chaptersFromPath(studyPath, passages), coverage, materialRevision, studyPath };
+  const studyPath = studyPathFromDocs(docs);
+  const chapters = await chaptersFromPath(studyPath, passagesByFile);
+  return { courseId, files, chapters, coverage, materialRevision, studyPath };
 }
 
-export async function appendAttempt(backend, courseId, { id, ref, prompt, answer }) {
+async function studyTransaction(backend, stores, run) {
+  const txn = backend.transaction(stores);
+  try {
+    const result = await run(txn);
+    await txn.done;
+    return result;
+  } catch (error) {
+    await txn.abort?.();
+    await txn.done.catch(() => {});
+    throw error;
+  }
+}
+
+async function activeConcept(txn, courseId, ref) {
+  if (!await txn.get('courses', courseId)) throw new Error('This course is unavailable.');
+  const entry = await txn.get('entries', entryKeyFor(courseId, ref.fileName));
+  if (entry?.courseId !== courseId || entry.fileName !== ref.fileName || entry.activeHash !== ref.hash) {
+    throw new Error('This practice is out of date. Open the active concept and try again.');
+  }
+  const { pages } = await readCommittedPages(txn, courseId, ref.fileName, ref.hash);
+  const passages = new Map(pages.map((page) => [page.number, page]));
+  const source = passages.get(ref.number);
+  const step = studyPathFromDocs(pages)[0]?.steps.find(({ from, to }) => ref.number >= from && ref.number <= to);
+  if (!step || !source?.text.trim() || source.ref.kind !== ref.kind) {
+    throw new Error('The original passage is unavailable for this practice.');
+  }
+  return { ref: source.ref, snapshot: conceptSnapshot(step, passages) };
+}
+
+function verifySnapshot(current, prepared) {
+  if (current.snapshot !== prepared.snapshot) {
+    throw new Error('This practice is out of date. Open the active concept and try again.');
+  }
+}
+
+export async function appendAttempt(backend, courseId, { id, ref, prompt, answer, revision }) {
   validateBackend(backend);
   if (typeof courseId !== 'string' || !courseId.trim() || ref?.courseId !== courseId) {
     throw new Error('The study reference must belong to this course.');
@@ -132,34 +194,69 @@ export async function appendAttempt(backend, courseId, { id, ref, prompt, answer
     throw new TypeError('An attempt ID and exercise prompt are required.');
   }
   if (typeof answer !== 'string' || !answer.trim()) throw new TypeError('Enter an answer before saving.');
-  const source = await resolveSourceRef(backend, ref);
-  if (!source || !source.text.trim()) throw new Error('The original passage is unavailable.');
-
-  const key = JSON.stringify([courseId, id]);
-  const record = { id, courseId, ref: source.ref, prompt, answer, createdAt: nowStamp() };
-  const txn = backend.transaction(['courses', 'attempts']);
-  try {
-    const course = await txn.get('courses', courseId);
-    const existing = await txn.get('attempts', key);
-    if (!course || existing !== undefined) {
-      await txn.done;
-      throw new Error(course ? 'This attempt was already saved.' : 'This course is unavailable.');
-    }
-    await txn.put('attempts', key, record);
-    await txn.done;
-    return record;
-  } catch (error) {
-    await txn.abort?.();
-    await txn.done.catch(() => {});
-    throw error;
+  const prepared = await studyTransaction(backend, materialStores, (txn) => activeConcept(txn, courseId, ref));
+  const currentRevision = await sha256Hex(encoder.encode(prepared.snapshot));
+  if (revision !== undefined && revision !== currentRevision) {
+    throw new Error('This practice is out of date. Open the active concept and try again.');
   }
+  const key = JSON.stringify([courseId, id]);
+  return studyTransaction(backend, attemptStores, async (txn) => {
+    const current = await activeConcept(txn, courseId, ref);
+    verifySnapshot(current, prepared);
+    if (await txn.get('attempts', key) !== undefined) throw new Error('This attempt was already saved.');
+    const record = { id, courseId, ref: current.ref, revision: currentRevision, prompt, answer,
+      createdAt: nowStamp(), confirmedAt: null };
+    await txn.put('attempts', key, record);
+    return record;
+  });
 }
 
-export async function listAttempts(backend, courseId) {
+export async function confirmAttempt(backend, courseId, id) {
   validateBackend(backend);
-  const txn = backend.transaction(['attempts']);
-  const records = await txn.getAll('attempts');
-  await txn.done;
-  return records.filter((record) => record?.courseId === courseId && record.ref?.courseId === courseId)
+  if (typeof id !== 'string' || !id.trim()) throw new TypeError('An attempt ID is required.');
+  const key = JSON.stringify([courseId, id]);
+  const readAttempt = async (txn) => {
+    const record = await txn.get('attempts', key);
+    if (record?.id !== id || record.courseId !== courseId || record.ref?.courseId !== courseId || !record.revision) {
+      throw new Error('This answer is unavailable for current practice.');
+    }
+    return record;
+  };
+  const { attempt, prepared } = await studyTransaction(backend, attemptStores, async (txn) => {
+    const attempt = await readAttempt(txn);
+    return { attempt, prepared: await activeConcept(txn, courseId, attempt.ref) };
+  });
+  if (attempt.revision !== await sha256Hex(encoder.encode(prepared.snapshot))) {
+    throw new Error('This practice is out of date. Open the active concept and try again.');
+  }
+  return studyTransaction(backend, attemptStores, async (txn) => {
+    const record = await readAttempt(txn);
+    if (record.revision !== attempt.revision || refId(record.ref) !== refId(attempt.ref)) {
+      throw new Error('This answer is unavailable for current practice.');
+    }
+    verifySnapshot(await activeConcept(txn, courseId, record.ref), prepared);
+    if (record.confirmedAt) return record;
+    const confirmed = { ...record, confirmedAt: nowStamp() };
+    await txn.put('attempts', key, confirmed);
+    return confirmed;
+  });
+}
+
+export async function listAttempts(backend, courseId, { revision } = {}) {
+  validateBackend(backend);
+  const records = await studyTransaction(backend, ['attempts'], (txn) => txn.getAll('attempts'));
+  return records.filter((record) => record?.courseId === courseId && record.ref?.courseId === courseId
+    && (revision === undefined || record.revision === revision))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+}
+
+export function studyProgress(map, attempts) {
+  const concepts = map.chapters.flatMap(({ concepts }) => concepts);
+  const confirmed = new Set(attempts.filter(({ courseId, confirmedAt }) => courseId === map.courseId && confirmedAt)
+    .map(({ revision }) => revision));
+  const remaining = concepts.filter(({ revision }) => !confirmed.has(revision));
+  const available = concepts.length;
+  const studied = available - remaining.length;
+  return { studied, available, percent: available ? Math.floor(studied * 100 / available) : 0,
+    remaining, next: remaining[0] ?? null };
 }

@@ -20,6 +20,8 @@ globalThis.selectionTestStudyLocation = studyModule.studyLocation;
 globalThis.selectionTestAppendAttempt = studyModule.appendAttempt;
 globalThis.selectionTestListAttempts = studyModule.listAttempts;
 globalThis.selectionTestBuildCourseMap = studyModule.buildCourseMap;
+globalThis.selectionTestConfirmAttempt = studyModule.confirmAttempt;
+globalThis.selectionTestStudyProgress = studyModule.studyProgress;
 const bytesOf = (s) => enc.encode(s);
 const SAMPLE_PDF = () => new Uint8Array(buildSamplePdf());
 const SAMPLE_TXT = () => bytesOf('alpha line one\nbeta line two\ngamma line three');
@@ -172,7 +174,9 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   const studyAdapter = 'data:text/javascript,' + encodeURIComponent(
     'export const studyLocation = (r) => globalThis.selectionTestStudyLocation(r);'
       + 'export function appendAttempt(b, c, a) { return globalThis.selectionTestAppendAttempt(b, c, a); }'
-      + 'export function listAttempts(b, c) { return globalThis.selectionTestListAttempts(b, c); }'
+      + 'export function listAttempts(...args) { return globalThis.selectionTestListAttempts(...args); }'
+      + 'export function confirmAttempt(...args) { return globalThis.selectionTestConfirmAttempt(...args); }'
+      + 'export function studyProgress(...args) { return globalThis.selectionTestStudyProgress(...args); }'
       + 'export function buildCourseMap(...args) { return globalThis.selectionTestBuildCourseMap(...args); }',
   );
   const hook = registerHooks({
@@ -1536,15 +1540,32 @@ test('Study Space switches between partial files, exact original locations and a
   assert.equal(lesson.children[1].textContent, unsafeText);
   assert.equal(lesson.children[1].innerHTML, undefined);
   assert.match(get('tutor-context').textContent, /Week 2 notes\.md.*Line 2/);
-  await lesson.children.at(-1).click();
-  const exercise = get('study-outline').children[0].children[1].children[0].children.at(-1);
-  assert.equal(get('study-practice').open, true);
-  assert.equal(document.activeElement, exercise.children[0].children[1]);
-  await lesson.children[3].click();
+  const quizForm = () => lesson.children.at(-1).children[0].children.at(-1);
+  await lesson.children.find((item) => item.textContent === 'Quiz me').click();
+  const answer = quizForm().children[0].children[1];
+  assert.equal(document.activeElement, answer);
+  assert.match(get('progress-summary').textContent, /^0\/2.*0%/);
+  answer.value = '<script>My account of harmonics</script>';
+  await quizForm().handlers.submit({ preventDefault() {} });
+  assert.match(quizForm().children[2].textContent, /Answer saved.*ungraded/);
+  assert.match(get('progress-summary').textContent, /^0\/2.*0%/);
+  const review = () => quizForm().children[3];
+  assert.equal(review().children[1].textContent, '<script>My account of harmonics</script>');
+  assert.equal(review().children[1].innerHTML, undefined);
+  await review().children.find((item) => item.textContent === 'Open original').click();
   const line = get('original-content').children[0].children[1];
   assert.equal(line.getAttribute('aria-current'), 'location');
   assert.equal(line.textContent, unsafeText);
   assert.equal(line.innerHTML, undefined);
+  await get('original-controls').children.find((item) => item.textContent === 'Back to quiz').click();
+  assert.equal(review().children[1].textContent, '<script>My account of harmonics</script>');
+  await review().children.find((item) => item.textContent === 'Mark as studied').click();
+  assert.match(get('progress-summary').textContent, /^1\/2.*50%/);
+  assert.equal(get('progress-remaining').children.length, 1);
+  get('nav-progress').click();
+  await get('progress-next').children[1].click();
+  assert.equal(get('nav-study').getAttribute('aria-current'), 'page');
+  assert.equal(lesson.children[0].textContent, 'Transfer function');
 
   get('search-mode').value = 'literal';
   get('search-query').value = 'related to the input';
