@@ -43,6 +43,7 @@ body {
 }
 .app:is([data-view="courses"], [data-view="import"]):not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 #import-view { width: min(100%, 46rem); justify-self: center; }
+.app[data-view="import"] #import-feedback { width: min(100%, 46rem); justify-self: center; box-sizing: border-box; }
 #import-view .import { padding: clamp(1rem, 3vw, 1.75rem); }
 #import-heading, .course-dashboard-heading h2 { margin: 0 0 0.75rem; font-size: 1.4rem; }
 .course-dashboard-heading {
@@ -180,6 +181,7 @@ body {
 .import-pickers { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
 #import-destination { margin-block-start: 1rem; }
 #import-destination h3 { margin: 0 0 0.5rem; font-size: 1rem; }
+#import-target-summary { margin: 0 0 0.5rem; }
 #import-destination label { display: block; margin-block: 0.5rem; }
 #import-destination label[hidden] { display: none; }
 #import-drop[data-dragging] { border-color: var(--accent); background: var(--accent-soft); }
@@ -244,6 +246,7 @@ input[type="text"], select, textarea {
   gap: 0.5rem 1rem;
 }
 .search-controls label { min-width: 0; }
+#study-material-controls[hidden] { display: none; }
 .search-results {
   padding-inline-start: 1.25rem;
   overflow-wrap: anywhere;

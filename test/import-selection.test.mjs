@@ -5,7 +5,8 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { createBackend } from './backend/node-backend.mjs';
-import { applyCandidate, ensureCourse, importFiles, listCourseEntries, listCourses, listVersions } from '../src/shelf-import.mjs';
+import { applyCandidate, ensureCourse, importFiles, listCourseEntries, listCourses, listVersions, removeMaterial } from '../src/shelf-import.mjs';
+import { versionKeyFor } from '../src/shelf-core.mjs';
 import * as extractApi from '../src/shelf-extract.mjs';
 import { tutorEvidenceAnswer, tutorResult } from '../src/shelf-tutor-contract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
@@ -319,7 +320,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
       if (value === false) ready.resolve();
     },
   });
-  await import(appUrl);
+  const { readCurrentImportBatch } = await import(appUrl);
   let timer;
   try {
     await Promise.race([ready.promise, new Promise((_, reject) => {
@@ -329,7 +330,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
     clearTimeout(timer);
   }
   assert.equal(app.hidden, false);
-  return { get, downloads };
+  return { get, downloads, readCurrentImportBatch };
 }
 
 test('reopening the app restores the original fetch when the UI fixture ends', async (t) => {
@@ -1194,6 +1195,9 @@ test('Add materials from My courses starts a fresh destination after a completed
 
   get('nav-courses').click();
   get('add-materials').click();
+  assert.equal(get('import-course').value, 'new');
+  assert.equal(get('import-target-summary').textContent, 'Destination: new course');
+  assert.equal(get('import-target-choice').hidden, true);
   chooseFolder('Chemistry/bonds.txt', 'Chemical bonds hold atoms together.');
   assert.equal(get('import-course').value, 'new');
   assert.equal(get('import-name-label').hidden, false);
@@ -1204,11 +1208,16 @@ test('Add materials from My courses starts a fresh destination after a completed
   assert.equal(reads, 2);
 
   const courses = await listCourses(backend);
+  assert.equal(get('app').dataset.view, 'study');
+  assert.equal(get('course-select').value, courses.find(({ name }) => name === 'Chemistry').id);
   assert.deepEqual(courses.map(({ name }) => name).sort(), ['Biology', 'Chemistry']);
   for (const { id, name } of courses) {
     assert.deepEqual((await listCourseEntries(backend, id)).map(({ fileName }) => fileName),
       [name === 'Biology' ? 'cells.txt' : 'bonds.txt']);
   }
+  get('nav-courses').click();
+  get('nav-import').click();
+  assert.equal(get('import-course').value, 'new');
 });
 
 test('Add materials from a course keeps that destination when the selection changes', async (t) => {
@@ -1222,6 +1231,8 @@ test('Add materials from a course keeps that destination when the selection chan
   get('course-add-materials').click();
   assert.equal(get('import-view').hidden, false);
   assert.equal(get('import-course').value, courseId);
+  assert.equal(get('import-target-summary').textContent, 'Destination: Chemistry');
+  assert.equal(get('import-target-choice').hidden, true);
   const input = get('file-input');
   let reads = 0;
   input.handlers.click = () => { assert.equal(reads, 0); };
@@ -1237,8 +1248,68 @@ test('Add materials from a course keeps that destination when the selection chan
   assert.equal(reads, 0);
   await get('import-confirm').click();
   assert.equal(reads, 1);
+  assert.equal(get('app').dataset.view, 'study');
+  assert.equal(get('course-select').value, courseId);
   assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['bonds.txt']);
   assert.deepEqual(await listCourseEntries(backend, otherId), []);
+});
+
+test('Change preserves a learner-edited new destination across file reselection', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Existing seminar');
+  const { get } = await openApp(t, backend);
+  await courseCard(get, courseId).children[1].children[0].click();
+  get('course-add-materials').click();
+  const reads = [];
+  const select = (name) => {
+    get('folder-input').files = [{
+      name, webkitRelativePath: `Suggested name/${name}`,
+      async arrayBuffer() { reads.push(name); return bytesOf('A seminar note.').buffer; },
+    }];
+    get('folder-input').handlers.change();
+  };
+  select('first.txt');
+  get('import-change').click();
+  assert.equal(get('import-target-choice').hidden, false);
+  assert.equal(document.activeElement, get('import-course'));
+  chooseDestination(get, null, 'My seminar notes');
+  get('import-name').handlers.input();
+  select('second.txt');
+  assert.equal(get('import-course').value, 'new');
+  assert.equal(get('import-name').value, 'My seminar notes');
+  assert.equal(get('import-target-choice').hidden, true);
+  assert.deepEqual(reads, []);
+  await get('import-confirm').click();
+  assert.deepEqual(reads, ['second.txt']);
+  assert.deepEqual(await listCourseEntries(backend, courseId), []);
+  const destination = (await listCourses(backend)).find(({ name }) => name === 'My seminar notes');
+  assert.equal(get('course-select').value, destination.id);
+  assert.equal(get('app').dataset.view, 'study');
+});
+
+test('an existing destination override opens that course and keeps candidate review available', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Original destination');
+  const { courseId: otherId } = await ensureCourse(backend, 'Chosen destination');
+  const original = bytesOf('Previously imported text.');
+  await importFiles(backend, otherId, [{ name: 'notes.txt', bytes: original }]);
+  const { get } = await openApp(t, backend);
+  await courseCard(get, courseId).children[1].children[0].click();
+  get('course-add-materials').click();
+  get('import-change').click();
+  chooseDestination(get, otherId);
+  get('file-input').files = [{ name: 'notes.txt', async arrayBuffer() { return SAMPLE_TXT().buffer; } }];
+  get('file-input').handlers.change();
+  assert.equal(get('import-target-summary').textContent, 'Destination: Chosen destination');
+  await get('import-confirm').click();
+  assert.equal(get('app').dataset.view, 'study');
+  assert.equal(get('course-select').value, otherId);
+  assert.equal(get('import-feedback').hidden, false);
+  assert.equal(get('import-review-versions').hidden, false);
+  get('import-review-versions').click();
+  assert.equal(get('app').dataset.view, 'import');
+  assert.equal(document.activeElement, get('candidate-summary'));
+  assert.deepEqual(await listCourseEntries(backend, courseId), []);
 });
 
 test('a concurrent name collision preserves the selection and requires an explicit destination', async (t) => {
@@ -1277,8 +1348,181 @@ test('a concurrent name collision preserves the selection and requires an explic
   assert.equal(reads, 1);
   await confirm.click();
   assert.equal(reads, 2);
+  assert.equal(get('course-select').value, courseId);
+  assert.equal(get('app').dataset.view, 'study');
   assert.deepEqual((await listCourses(backend)).map(({ id }) => id), [courseId]);
   assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['notes.txt']);
+});
+
+test('Teacher materials sorts naturally or by active import date and filters only the open course', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Proof workshop');
+  const { courseId: otherId } = await ensureCourse(backend, 'Second workshop');
+  await importFiles(backend, otherId, [{ name: 'Natural deduction.md', bytes: SAMPLE_MD() }]);
+  const { get, downloads } = await openApp(t, backend);
+  await courseCard(get, courseId).children[1].children[0].click();
+  assert.match(get('study-material-empty').textContent, /Add materials/);
+  get('course-add-materials').click();
+  const word = syntheticDocx();
+  const lean = bytesOf(leanSource);
+  const originals = new Map([
+    ['Week 10.md', bytesOf('# <em>Heading</em>\nA heading shown as text.')],
+    ['Week 2.docx', word], ['Week 3.lean', lean], ['Week 1.txt', SAMPLE_TXT()],
+  ]);
+  const reads = [];
+  get('file-input').files = [...originals].map(([name, bytes]) => ({
+    name, async arrayBuffer() { reads.push(name); return bytes.buffer; },
+  }));
+  get('file-input').handlers.change();
+  assert.deepEqual(reads, []);
+  await get('import-confirm').click();
+  assert.deepEqual(reads, [...originals.keys()]);
+  const files = () => get('study-file-list').children.map(({ children }) => children[0].textContent);
+  const alphabetical = ['Week 1.txt', 'Week 2.docx', 'Week 3.lean', 'Week 10.md'];
+  assert.deepEqual(files(), alphabetical);
+  const heading = get('study-file-list').children[3].children[2];
+  assert.equal(heading.textContent, '<em>Heading</em>');
+  assert.equal(heading.innerHTML, undefined);
+  const wordRow = rowFor(get('entry-list'), 'Week 2.docx');
+  assert.equal(wordRow.querySelector('.source-details').hidden, false);
+  assert.equal(Boolean(wordRow.querySelector('.source-details').open), false);
+  assert.ok(pageItemsOf(wordRow).length > 0);
+  await get('study-file-list').children[1].children.at(-1).click();
+  assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), word);
+  await get('study-file-list').children[2].children.at(-1).click();
+  assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), lean);
+
+  const entries = await listCourseEntries(backend, courseId);
+  assert.ok(entries.every(({ createdAt }) => Number.isFinite(Date.parse(createdAt))));
+  const dates = new Map([
+    ['Week 2.docx', '2026-12-01T00:00:00Z'], ['Week 3.lean', '2026-12-02T00:00:00Z'], ['Week 10.md', '2026-12-01T00:00:00Z'],
+  ]);
+  const txn = backend.transaction(['versions'], { mode: 'readwrite' });
+  for (const { fileName, activeHash } of entries) {
+    const key = versionKeyFor(courseId, fileName, activeHash);
+    const version = await txn.get('versions', key);
+    if (dates.has(fileName)) version.createdAt = dates.get(fileName);
+    else delete version.createdAt;
+    await txn.put('versions', key, version);
+  }
+  await txn.done;
+  await get('course-select').handlers.change();
+  const sorter = get('study-material-sort');
+  sorter.value = 'latest';
+  sorter.handlers.change();
+  assert.deepEqual(files(), ['Week 3.lean', 'Week 2.docx', 'Week 10.md', 'Week 1.txt']);
+  const query = get('study-material-query');
+  query.value = 'natural deduction';
+  query.handlers.input();
+  assert.deepEqual(files(), ['Week 2.docx']);
+  query.value = 'no match';
+  query.handlers.input();
+  assert.deepEqual(files(), []);
+  assert.match(get('study-material-empty').textContent, /No files match/);
+  await courseCard(get, otherId).children[1].children[0].click();
+  assert.equal(query.value, '');
+  assert.equal(sorter.value, 'name');
+  assert.deepEqual(files(), ['Natural deduction.md']);
+});
+
+test('Teacher materials shows ordinary PDF headings, scoped to the open course, with source text folded', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Hydrology');
+  const { courseId: otherId } = await ensureCourse(backend, 'Geology');
+  const heading = 'Groundwater Flow';
+  const originalHeading = 'Second page header';
+  // Keep the PDF stream length and cross-reference offsets intact.
+  const pdf = bytesOf(buildSamplePdf().toString('latin1').replace(
+    `(${originalHeading})`, `(${heading})`.padEnd(originalHeading.length + 2),
+  ));
+  const { imported: [{ hash }] } = await importFiles(backend, otherId, [{ name: 'other.pdf', bytes: pdf }]);
+  await realExtractDocument(backend, otherId, 'other.pdf', hash);
+
+  const { get, downloads } = await openApp(t, backend);
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  await courseCard(get, courseId).children[1].children[0].click();
+  get('course-add-materials').click();
+  get('file-input').files = [{ name: 'handout.pdf', arrayBuffer: async () => pdf.buffer }];
+  get('file-input').handlers.change();
+  await get('import-confirm').click();
+
+  const files = get('study-file-list');
+  const [handout] = files.children;
+  assert.equal(handout.children[0].textContent, 'handout.pdf');
+  assert.deepEqual(handout.children[2].textContent.split(' · '), [
+    'LECTURE SHELF SAMPLE', heading, 'Third page summary',
+  ]);
+  assert.ok(handout.children.every(({ textContent }) => !textContent.includes('quadratic funding notes')));
+  const row = rowFor(get('entry-list'), 'handout.pdf');
+  const source = row.querySelector('.source-details');
+  assert.equal(source.hidden, false);
+  assert.equal(Boolean(source.open), false);
+  assert.equal(pageItemsOf(row).length, 3);
+  await handout.children.at(-1).click();
+  assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), pdf);
+
+  const query = get('study-material-query');
+  const search = () => {
+    query.value = heading.toLowerCase();
+    query.handlers.input();
+    return files.children.map(({ children }) => children[0].textContent);
+  };
+  assert.deepEqual(search(), ['handout.pdf']);
+  await courseCard(get, otherId).children[1].children[0].click();
+  assert.deepEqual(search(), ['other.pdf']);
+});
+
+test('the current import receipt reports committed indexing and filters stale versions and callbacks', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Local course');
+  const { courseId: otherId } = await ensureCourse(backend, 'Other course');
+  const reused = { name: 'kept.md', bytes: SAMPLE_MD() };
+  const old = { name: 'versioned.md', bytes: bytesOf('# Original\nKeep this source.') };
+  await importFiles(backend, courseId, [reused, old]);
+  await importFiles(backend, otherId, [reused]);
+  const { get, readCurrentImportBatch, downloads } = await openApp(t, backend);
+  await courseCard(get, courseId).children[1].children[0].click();
+  get('course-add-materials').click();
+  const added = { name: 'new.md', bytes: bytesOf('# Added\nRead the source.') };
+  const proposed = { name: old.name, bytes: bytesOf('# Proposed\nInspect this version.') };
+  get('file-input').files = [added, reused, reused, proposed].map(({ name, bytes }) => ({
+    name, async arrayBuffer() { return bytes.buffer; },
+  }));
+  get('file-input').handlers.change();
+  assert.equal(await readCurrentImportBatch(), null);
+  await get('import-confirm').click();
+  const batch = await readCurrentImportBatch();
+  assert.equal(batch.courseId, courseId);
+  assert.deepEqual(batch.materials.map(({ fileName, change, status }) => [fileName, change, status]),
+    [['new.md', 'imported', 'indexed'], ['kept.md', 'reused', 'indexed']]);
+  assert.equal(batch.candidates.length, 1);
+  const [candidate] = batch.candidates;
+  assert.equal(candidate.fileName, old.name);
+  assert.ok([...batch.materials, candidate].every((item) => item.courseId === courseId && item.instanceId));
+  assert.ok(batch.materials.every(({ activeHash, hash }) => activeHash === hash));
+  assert.deepEqual(batch.materials.map(({ committed }) => committed), [2, 4]);
+
+  await applyCandidate(backend, courseId, old.name, candidate.hash);
+  await get('course-select').handlers.change();
+  const row = rowFor(get('entry-list'), old.name);
+  await row.querySelector('.download').click();
+  assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), proposed.bytes);
+  await row.querySelector('.versions-toggle').click();
+  const previous = row.querySelector('.version-list').children.find(({ className }) => className === 'version');
+  await previous.querySelector('button').click();
+  assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), old.bytes);
+  await removeMaterial(backend, courseId, added.name);
+  await importFiles(backend, courseId, [added]);
+  const updated = await readCurrentImportBatch();
+  assert.deepEqual(updated.candidates, []);
+  assert.deepEqual(updated.materials.map(({ fileName }) => fileName), [reused.name]);
+
+  const held = holdNextResult(t, backend);
+  const lateBatch = readCurrentImportBatch();
+  await held.ready;
+  get('course-add-materials').click();
+  held.release();
+  assert.equal(await lateBatch, null);
 });
 
 test('course cards support rename and confirmed removal while preserving the other course and its pending import', async (t) => {

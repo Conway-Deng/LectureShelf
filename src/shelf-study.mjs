@@ -1,4 +1,4 @@
-import { entryKeyFor, nowStamp, sha256Hex } from './shelf-core.mjs';
+import { entryKeyFor, nowStamp, sha256Hex, versionKeyFor } from './shelf-core.mjs';
 import { readCommittedPages, sourceUnit } from './shelf-extract.mjs';
 import { validateBackend } from './shelf-import.mjs';
 import { refId } from './shelf-search.mjs';
@@ -6,6 +6,7 @@ import { refId } from './shelf-search.mjs';
 const materialStores = ['courses', 'entries', 'extractions', 'pages'];
 const attemptStores = [...materialStores, 'attempts'];
 const encoder = new TextEncoder();
+const pdfChapterLabel = /^(chapter|week)\s+\d+\b/i;
 
 function headingFor({ ref, text, headingLevel }) {
   if (ref.kind === 'docx-paragraph') return headingLevel ? text.trim() : null;
@@ -95,7 +96,7 @@ async function chaptersFromPath(path, passagesByFile) {
       const first = passages.get(step.from);
       const { kind } = first.ref;
       const isChapterHeading = (kind === 'docx-paragraph' && first.headingLevel === 1)
-        || (kind === 'pdf-page' && /^(chapter|week)\s+\d+\b/i.test(headingFor(first) ?? ''))
+        || (kind === 'pdf-page' && pdfChapterLabel.test(headingFor(first) ?? ''))
         || (kind === 'text-line' && /^#\s+\S/u.test(first.text.trimStart()));
       if (!chapter || isChapterHeading) {
         chapter = { id: refId(first.ref), title: isChapterHeading ? step.title : fileName, concepts: [] };
@@ -121,7 +122,7 @@ async function chaptersFromPath(path, passagesByFile) {
 export async function buildCourseMap(backend, courseId, previous = null) {
   validateBackend(backend);
   if (typeof courseId !== 'string' || !courseId.trim()) throw new TypeError('A course ID is required.');
-  const { files, docs, passagesByFile } = await studyTransaction(backend, materialStores, async (txn) => {
+  const { files, docs, passagesByFile } = await studyTransaction(backend, [...materialStores, 'versions'], async (txn) => {
     if (!await txn.get('courses', courseId)) throw new Error(`unknown course: ${courseId}`);
     const entries = (await txn.getAll('entries')).filter((entry) => entry?.courseId === courseId
       && typeof entry.fileName === 'string' && /^[a-f0-9]{64}$/.test(entry.activeHash));
@@ -129,10 +130,17 @@ export async function buildCourseMap(backend, courseId, previous = null) {
     const docs = [];
     const passagesByFile = new Map();
     for (const { fileName, activeHash: hash } of entries.sort(compareFiles)) {
+      const version = await txn.get('versions', versionKeyFor(courseId, fileName, hash));
       const { record, pages } = await readCommittedPages(txn, courseId, fileName, hash);
       const complete = record?.status === 'complete' && record.pageCount === pages.length;
       const hasText = pages.some(({ text }) => text.trim());
-      files.push({ courseId, fileName, hash, committed: pages.length, total: record?.pageCount ?? null,
+      const headings = new Set();
+      for (const page of pages) {
+        const heading = headingFor(page);
+        if (heading && heading !== fileName) headings.add(heading);
+      }
+      files.push({ courseId, fileName, hash, headings: [...headings], createdAt: version?.createdAt ?? null,
+        committed: pages.length, total: record?.pageCount ?? null,
         status: !record ? 'unindexed' : !complete ? 'partial' : hasText ? 'indexed' : 'empty' });
       const passages = pages.map(({ ref, text, headingLevel }) => ({ id: refId(ref), ref, text,
         ...(headingLevel && { headingLevel }) }));

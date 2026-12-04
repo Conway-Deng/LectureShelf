@@ -147,7 +147,10 @@ test('course map orders files and topics, reports partial coverage and preserves
     textFile, pdfFile, 'Chapter 3.md', 'Chapter 11.md', 'Algae.txt', 'empty.txt', 'zebra.txt',
   ]);
   assert.deepEqual(map.coverage, { total: 7, indexed: 1, partial: 1, empty: 1, unindexed: 4 });
-  assert.deepEqual(map.files[1], { courseId, fileName: pdfFile, hash: pdf, status: 'partial', committed: 1, total: 2 });
+  const { createdAt, ...partial } = map.files[1];
+  assert.ok(Number.isFinite(Date.parse(createdAt)));
+  assert.deepEqual(partial, { courseId, fileName: pdfFile, hash: pdf, headings: ['Chapter 4 Estuaries'],
+    status: 'partial', committed: 1, total: 2 });
   assert.deepEqual(map.chapters.map(({ title }) => title), ['Tidal zones', 'Monitoring', 'Chapter 4 Estuaries']);
   assert.deepEqual(map.chapters[0].concepts.map(({ title }) => title), ['Tidal zones', 'Grazers']);
   assert.deepEqual(map.chapters[0].concepts[0].passages.map(({ ref }) => ref.number), [2, 3]);

@@ -27,7 +27,7 @@ import {
   shortHash,
   versionKeyFor,
 } from './shelf-core.mjs';
-import { extractionKeyFor, pageKeyFor } from './shelf-extract.mjs';
+import { extractionKeyFor, pageKeyFor, readCommittedPages } from './shelf-extract.mjs';
 
 export const MAX_BATCH = 2000;
 
@@ -185,6 +185,7 @@ export async function importFiles(backend, courseId, files, options = {}) {
             courseId,
             fileName,
             hash: item.hash,
+            instanceId,
             shortHash: shortHash(item.hash),
             size: item.bytes.byteLength,
             activeHash,
@@ -220,6 +221,50 @@ export async function importFiles(backend, courseId, files, options = {}) {
     candidates,
     fileStatuses,
   };
+}
+
+// Resolve a successful import receipt against the current committed versions.
+// Only active materials with matching identities can be used for organization.
+export async function readImportBatch(backend, receipt) {
+  validateBackend(backend);
+  const { courseId } = receipt;
+  const txn = backend.transaction(['courses', 'entries', 'versions', 'extractions', 'pages']);
+  try {
+    if (!await txn.get('courses', courseId)) {
+      await txn.done;
+      return null;
+    }
+    const materials = [];
+    const candidates = [];
+    const seen = new Set();
+    for (const change of ['imported', 'reused', 'candidates']) {
+      for (const { fileName, hash, activeHash, instanceId } of receipt[change]) {
+        const key = versionKeyFor(courseId, fileName, hash);
+        if (seen.has(key)) continue;
+        const entry = await txn.get('entries', entryKeyFor(courseId, fileName));
+        if (entry?.courseId !== courseId || entry.fileName !== fileName
+            || entry.activeHash !== activeHash || !entry.versions.includes(hash)) continue;
+        const version = await txn.get('versions', key);
+        if (version?.courseId !== courseId || version.fileName !== fileName || version.hash !== hash
+            || (version.instanceId ?? null) !== instanceId) continue;
+        seen.add(key);
+        const identity = { courseId, fileName, hash, activeHash, instanceId };
+        if (hash !== activeHash) {
+          if (pendingHashesFor(entry).includes(hash)) candidates.push(identity);
+          continue;
+        }
+        const { record, pages } = await readCommittedPages(txn, courseId, fileName, hash);
+        const status = !record ? 'unindexed' : record.status !== 'complete' || pages.length !== record.pageCount
+          ? 'partial' : pages.some(({ text }) => text.trim()) ? 'indexed' : 'empty';
+        materials.push({ ...identity, change, status, committed: pages.length, total: record?.pageCount ?? null });
+      }
+    }
+    await txn.done;
+    return { courseId, materials, candidates };
+  } catch (error) {
+    await abortTransaction(txn);
+    throw error;
+  }
 }
 
 export async function removeMaterial(backend, courseId, fileName) {
@@ -378,7 +423,7 @@ export async function listPendingCandidates(backend, courseId) {
     }
     await txn.done;
     return candidates.sort((a, b) =>
-      a.fileName.localeCompare(b.fileName) || a.createdAt.localeCompare(b.createdAt));
+      a.fileName.localeCompare(b.fileName) || (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
   } catch (error) {
     await abortTransaction(txn);
     throw error;
@@ -398,7 +443,7 @@ export async function listCourseEntries(backend, courseId) {
     for (const entry of all) {
       if (entry?.courseId !== courseId) continue;
       const version = await txn.get('versions', versionKeyFor(courseId, entry.fileName, entry.activeHash));
-      entries.push({ ...entry, instanceId: version?.instanceId ?? null });
+      entries.push({ ...entry, instanceId: version?.instanceId ?? null, createdAt: version?.createdAt ?? null });
     }
   }
   await txn.done;
@@ -420,7 +465,7 @@ export async function listVersions(backend, courseId, fileName) {
     }
   }
   await txn.done;
-  return versions.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return versions.sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
 }
 
 export function validateBackend(backend) {

@@ -18,6 +18,7 @@ import {
   listPendingCandidates,
   listVersions,
   MAX_BATCH,
+  readImportBatch,
   removeMaterial,
   renameCourse,
   suggestCourseName,
@@ -49,6 +50,9 @@ const els = {
   buildId: $('build-id'),
   courseSelect: $('course-select'),
   importDestination: $('import-destination'),
+  importTargetSummary: $('import-target-summary'),
+  importTargetChoice: $('import-target-choice'),
+  importChange: $('import-change'),
   importCourse: $('import-course'),
   importName: $('import-name'),
   importNameLabel: $('import-name-label'),
@@ -69,6 +73,8 @@ const els = {
   importCancel: $('import-cancel'),
   importRetry: $('import-retry'),
   importStatus: $('import-status'),
+  importFeedback: $('import-feedback'),
+  importReturn: $('import-return'),
   importIndexStatus: $('import-index-status'),
   importOpen: $('import-open-course'),
   importReviewVersions: $('import-review-versions'),
@@ -99,6 +105,11 @@ const els = {
   chapterNav: $('chapter-nav'),
   studyFiles: $('study-files'),
   studyTopics: $('study-topics'),
+  studyMaterials: $('study-materials'),
+  studyMaterialControls: $('study-material-controls'),
+  studyMaterialQuery: $('study-material-query'),
+  studyMaterialSort: $('study-material-sort'),
+  studyMaterialEmpty: $('study-material-empty'),
   studyFileList: $('study-file-list'),
   studyTopicList: $('study-topic-list'),
   studyTopicsEmpty: $('study-topics-empty'),
@@ -125,6 +136,7 @@ const views = Object.fromEntries(['courses', 'import', 'study', 'progress'].map(
   button: $(`nav-${view}`), panel: $(`${view}-view`),
 }]));
 const NEW_COURSE = 'new';
+const DUPLICATE_COURSE_MESSAGE = 'This course name already exists. Edit the name or use Change to select an existing course.';
 
 const state = {
   backend: null,
@@ -135,6 +147,7 @@ const state = {
   pending: [],
   importAbort: null,
   importTarget: null,
+  importOrigin: null,
   importSuggestion: '',
   importIndex: null,
   candidates: [],
@@ -216,6 +229,7 @@ function showView(view) {
     if (name === view) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
+  renderImportIndex();
 }
 
 function courseLabel(course) {
@@ -268,10 +282,15 @@ async function refreshCourses() {
   renderCourseChoices();
 }
 
-function openCourse(courseId) {
+function openCourse(courseId, { imported = false } = {}) {
   if (!state.courses.some(({ id }) => id === courseId)) return;
   showView('study');
   views.study.button.focus();
+  if (imported) {
+    setStudyMode('files');
+    els.courseSelect.value = courseId;
+    return onCourseSelectChange(true);
+  }
   if (state.courseId === courseId) return;
   els.courseSelect.value = courseId;
   return onCourseSelectChange();
@@ -400,7 +419,10 @@ async function refreshLibrary() {
         <button type="button" class="extract-cancel secondary" data-file="${esc(entry.fileName)}" hidden>${t('Cancel extraction')}</button>
       </div>
       <p class="extract-status" role="status" hidden></p>
-      <ul class="page-list" hidden aria-label="Extracted source references"></ul>
+      <details class="source-details" hidden>
+        <summary>${t('Extracted source details')}</summary>
+        <ul class="page-list" hidden></ul>
+      </details>
       <ul class="version-list" hidden></ul>`;
     els.entryList.append(li);
     state.extractionRows.set(entry.fileName, { entry, li, indexed: false });
@@ -469,6 +491,7 @@ function setStudyMode(mode) {
   const files = mode === 'files';
   els.studyFiles.setAttribute('aria-pressed', String(files));
   els.studyTopics.setAttribute('aria-pressed', String(!files));
+  els.studyMaterials.hidden = !files;
   els.studyFileList.hidden = !files;
   els.studyTopicList.hidden = files;
 }
@@ -527,7 +550,10 @@ function resetStudyWorkspace(courseId) {
   state.topicButtons.clear();
   els.chapterNav.hidden = !courseId;
   els.studyCoverage.textContent = '';
+  els.studyMaterialQuery.value = '';
+  els.studyMaterialSort.value = 'name';
   els.studyFileList.replaceChildren();
+  els.studyMaterialControls.hidden = els.studyMaterialEmpty.hidden = true;
   els.localChapters.replaceChildren();
   els.studyTopicsEmpty.hidden = false;
   els.studyPractice.open = false;
@@ -866,9 +892,8 @@ async function refreshStudyPlan(courseId) {
       clearStudySelection();
       changeTutorContext();
     }
-    renderStudyFiles(map);
     if (previous?.chapters !== map.chapters) renderStudyTopics(map);
-    markStudySelection();
+    renderStudyFiles();
     // Read the current drafts before any input box is replaced; each
     // rendered step below restores its own draft (renderStudyStep).
     collectStudyDrafts('plan');
@@ -899,7 +924,7 @@ async function refreshStudyPlan(courseId) {
       resetTutor(courseId);
       els.studyOutline.replaceChildren();
       els.localChapters.replaceChildren();
-      els.studyFileList.replaceChildren();
+      renderStudyFiles();
       els.studyTopicsEmpty.hidden = false;
       els.studyCoverage.textContent = 'Course coverage is unavailable.';
       els.studyStatus.textContent = `Could not load study plan. ${error.message}`;
@@ -907,7 +932,22 @@ async function refreshStudyPlan(courseId) {
   }
 }
 
-function renderStudyFiles({ files, coverage }) {
+const teacherFileOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+
+function compareTeacherFiles(a, b) {
+  return teacherFileOrder.compare(a.fileName, b.fileName)
+    || (a.fileName < b.fileName ? -1 : Number(a.fileName > b.fileName));
+}
+
+function importTime({ createdAt }) {
+  const time = Date.parse(createdAt);
+  return Number.isFinite(time) ? time : -Infinity;
+}
+
+function renderStudyFiles() {
+  const map = state.courseMap;
+  const files = map?.courseId === state.courseId ? map.files : [];
+  const coverage = map?.courseId === state.courseId ? map.coverage : { total: 0, indexed: 0, empty: 0 };
   const labels = { indexed: 'Indexed', empty: 'Indexed without text', partial: 'Partial coverage', unindexed: 'Unindexed' };
   const complete = coverage.indexed + coverage.empty;
   els.studyCoverage.textContent = coverage.total
@@ -915,17 +955,29 @@ function renderStudyFiles({ files, coverage }) {
     : t('No course files yet.');
   els.studyFileList.replaceChildren();
   state.fileButtons.clear();
-  for (const file of files) {
+  const query = els.studyMaterialQuery.value.trim().toLowerCase();
+  const latest = els.studyMaterialSort.value === 'latest';
+  const matches = files.filter(({ fileName, headings }) => !query
+    || [fileName, ...headings].some((text) => text.toLowerCase().includes(query)));
+  matches.sort((a, b) => (latest ? importTime(b) - importTime(a) : 0) || compareTeacherFiles(a, b));
+  els.studyMaterialControls.hidden = !files.length;
+  els.studyMaterialEmpty.hidden = !map || matches.length > 0;
+  els.studyMaterialEmpty.textContent = t(files.length ? 'No files match this search.' : 'Add materials to start studying this course.');
+  for (const file of matches) {
     const item = document.createElement('li');
-    const button = workspaceButton(file.fileName, () => {
-      if (state.fileButtons.get(file.fileName) === button && file.courseId === state.courseId) return openOriginal(file);
-    });
+    const isCurrent = () => state.fileButtons.get(file.fileName) === button && file.courseId === state.courseId;
+    const button = workspaceButton(file.fileName, () => isCurrent() && openOriginal(file));
     button.dataset.hash = file.hash;
     state.fileButtons.set(file.fileName, button);
     const progress = file.total === null ? '' : ` · ${file.committed}/${file.total}`;
     item.append(button, studyText('p', `${t(labels[file.status])}${progress}`));
+    if (file.headings.length) item.append(studyText('p', file.headings.join(' · ')));
+    const download = workspaceButton(t('Download original'), () => downloadOriginal(file, file.hash, isCurrent));
+    download.setAttribute('aria-label', t('Download original: {file}').replace('{file}', () => file.fileName));
+    item.append(download);
     els.studyFileList.append(item);
   }
+  markStudySelection();
 }
 
 function renderStudyTopics({ chapters, courseId }) {
@@ -1154,11 +1206,14 @@ async function renderExtractionState(entry, li) {
 // superseded version keeps its rows after the active pointer moved,
 // because listExtractedPages is keyed by the ref's own hash.
 function renderCommittedPages(entry, li, groups) {
+  const details = li.querySelector('.source-details');
   const list = li.querySelector('.page-list');
   list.replaceChildren();
   const rendered = Array.isArray(groups) ? groups : [];
   const visible = rendered.filter((g) => g && Array.isArray(g.pages) && g.pages.length > 0);
+  details.hidden = visible.length === 0;
   if (visible.length === 0) {
+    details.open = false;
     list.hidden = true;
     return;
   }
@@ -1619,17 +1674,21 @@ function renderImportDestination() {
   const busy = Boolean(state.importAbort);
   const ready = state.pending.some(({ status }) => status === 'ready');
   const creating = els.importCourse.value === NEW_COURSE;
+  const course = state.courses.find(({ id }) => id === els.importCourse.value);
   const name = els.importName.value.trim();
   const conflict = ready && creating && hasCourseNameConflict(name);
-  const hasDestination = creating ? Boolean(name) && name.length <= 255 && !conflict
-    : state.courses.some(({ id }) => id === els.importCourse.value);
+  const hasDestination = creating ? Boolean(name) && name.length <= 255 && !conflict : Boolean(course);
   els.chooseFiles.disabled = els.chooseFolder.disabled = els.fileInput.disabled = els.folderInput.disabled = busy;
   els.chooseFiles.className = ready || busy || state.importIndex ? 'secondary' : 'primary';
-  els.importDestination.hidden = !ready && !busy;
-  els.importCourse.disabled = els.importName.disabled = busy;
+  els.importDestination.hidden = !ready && !busy && Boolean(state.pending.length || state.importIndex);
+  els.importChange.disabled = els.importCourse.disabled = els.importName.disabled = busy;
+  els.importTargetSummary.textContent = creating ? t('Destination: new course')
+    : course ? t('Destination: {course}').replace('{course}', () => courseLabel(course))
+      : t('Choose a destination');
+  els.importTargetChoice.hidden = (creating || Boolean(course)) && els.importChange.getAttribute('aria-expanded') !== 'true';
   els.importNameLabel.hidden = !creating;
   els.importConflict.hidden = !conflict;
-  els.importConflict.textContent = conflict ? t('This course name already exists. Change the name or select an existing course above.') : '';
+  els.importConflict.textContent = conflict ? t(DUPLICATE_COURSE_MESSAGE) : '';
   if (conflict) els.importName.setAttribute('aria-invalid', 'true');
   else els.importName.removeAttribute('aria-invalid');
   els.importConfirm.hidden = !ready && !busy;
@@ -1686,7 +1745,6 @@ function clearImportIndex() {
 
 function queueFiles(files) {
   if (!state.backend || state.importAbort || !files?.length) return;
-  const completed = hasCompletedImport();
   els.pendingFileDetails.open = false;
   clearError();
   setStatus('');
@@ -1698,9 +1756,10 @@ function queueFiles(files) {
   });
   const eligibleFiles = state.pending.flatMap(({ file }) => file ? [file] : []);
   const suggestion = eligibleFiles.length ? suggestCourseName(eligibleFiles) || t('Untitled course') : '';
-  if (completed || !els.importName.value || els.importName.value === state.importSuggestion) els.importName.value = suggestion;
-  state.importSuggestion = suggestion;
-  renderImportCourses(completed ? NEW_COURSE : els.importCourse.value || NEW_COURSE);
+  if (state.importSuggestion !== null && els.importName.value === state.importSuggestion) {
+    els.importName.value = suggestion;
+    state.importSuggestion = suggestion;
+  }
   els.fileInput.value = els.folderInput.value = '';
   renderPending();
 }
@@ -1718,7 +1777,11 @@ const canRetryIndex = ({ status }) => status === 'failed' || status === 'cancell
 
 function renderImportIndex() {
   const batch = state.importIndex;
-  els.importOpen.hidden = !batch;
+  const view = els.app.dataset.view;
+  const inCourse = view === 'study' && batch?.courseId === state.courseId;
+  els.importFeedback.hidden = !batch || !(view === 'import' || inCourse);
+  els.importOpen.hidden = !batch || inCourse;
+  els.importReturn.hidden = !inCourse || !state.pending.some(canRetryImport);
   els.importReviewVersions.hidden = batch?.courseId !== state.courseId || !state.candidates.length;
   els.importIndexStatus.hidden = !batch;
   els.importIndexDetails.hidden = true;
@@ -1745,6 +1808,13 @@ function renderImportIndex() {
     els.importIndexIssues.append(studyText('li', [fileName, t(label), detail].filter(Boolean).join(' · ')));
   }
   if (issues.length > 20) els.importIndexIssues.append(studyText('li', t('See Course materials for the remaining files.')));
+}
+
+export async function readCurrentImportBatch() {
+  const commit = state.importIndex?.commit;
+  if (!commit) return null;
+  const snapshot = await readImportBatch(state.backend, commit);
+  return state.importIndex?.commit === commit ? snapshot : null;
 }
 
 function trackedImportMaterial(entry) {
@@ -1848,7 +1918,7 @@ async function onConfirmImport() {
     }
     if (state.pending === queue) {
       if (duplicate) {
-        setStatus(t('This course name already exists. Change the name or select an existing course above.'));
+        setStatus(t(DUPLICATE_COURSE_MESSAGE));
         try {
           await refreshCourses();
         } catch (refreshError) {
@@ -1881,17 +1951,10 @@ async function onConfirmImport() {
         queueExtraction(entry);
       }
       if (current) {
-        if (courseId !== state.courseId) {
-          state.courseId = courseId;
-          renderCandidates([]);
-        }
+        state.importIndex.commit = result;
         state.importIndex.saved += result.count;
-        renderImportIndex();
-        els.courseSelect.value = courseId;
         renderImportCourses(courseId);
-        renderPending();
-        await refreshLibrary();
-        if (courseId === state.courseId) await refreshCandidates();
+        await openCourse(courseId, { imported: true });
       }
     } catch (error) {
       if (courseId === state.courseId) showError(error.message);
@@ -1913,10 +1976,12 @@ function onCancelImport() {
 function resetImportQueue() {
   state.importAbort?.abort();
   state.pending = [];
+  state.importOrigin = null;
   state.importSuggestion = '';
   els.importName.value = '';
   clearImportIndex();
-  renderImportCourses('');
+  renderImportCourses(NEW_COURSE);
+  els.importChange.setAttribute('aria-expanded', 'false');
   setStatus('');
   renderPending();
 }
@@ -1960,7 +2025,7 @@ function renderCandidates(candidates) {
     els.candidateList.append(li);
   }
   if (hadDecisionFocus) {
-    const next = candidates.length ? els.candidateSummary : els.importOpen.hidden ? els.importCourse : els.importOpen;
+    const next = candidates.length ? els.candidateSummary : els.importOpen.hidden ? els.chooseFiles : els.importOpen;
     next.focus();
   }
 }
@@ -2000,7 +2065,7 @@ async function refreshSelectedCourse(courseId) {
   }
 }
 
-async function onCourseSelectChange() {
+async function onCourseSelectChange(preserveImport = false) {
   clearError();
   const courseId = els.courseSelect.value || null;
   if (courseId && !state.courses.some(({ id }) => id === courseId)) {
@@ -2010,7 +2075,8 @@ async function onCourseSelectChange() {
   if (courseId !== state.courseId) {
     state.courseId = courseId;
     renderCandidates([]);
-    resetImportQueue();
+    if (preserveImport) renderImportIndex();
+    else resetImportQueue();
   }
   await refreshSelectedCourse(courseId);
   renderPending();
@@ -2060,22 +2126,30 @@ async function init() {
 
 showView('courses');
 for (const [view, { button }] of Object.entries(views)) {
-  button.addEventListener('click', () => showView(view));
+  button.addEventListener('click', () => {
+    const currentView = els.app.dataset.view;
+    if (view === 'import' && (currentView === 'courses' || !state.pending.length && !state.importIndex)) {
+      openImport(currentView === 'study' ? state.courseId : null);
+    } else showView(view);
+  });
 }
-function openImport(courseId) {
+function openImport(courseId = null) {
   if (!state.importAbort) {
-    if (!state.pending.length || hasCompletedImport()) resetImportQueue();
-    if (courseId) {
-      renderImportCourses(courseId);
-      renderImportDestination();
+    const fresh = !state.pending.length || hasCompletedImport() || Boolean(state.importIndex);
+    if (fresh) resetImportQueue();
+    if (fresh || state.importOrigin !== courseId) {
+      state.importOrigin = courseId;
+      renderImportCourses(courseId ?? NEW_COURSE);
+      els.importChange.setAttribute('aria-expanded', 'false');
     }
+    renderImportDestination();
   }
   showView('import');
   $('import-heading').focus();
 }
 $('add-materials').addEventListener('click', () => openImport());
 els.courseAddMaterials.addEventListener('click', () => openImport(state.courseId));
-els.courseSelect.addEventListener('change', onCourseSelectChange);
+els.courseSelect.addEventListener('change', () => onCourseSelectChange());
 els.searchForm.addEventListener('submit', onSearchSubmit);
 els.searchQuery.addEventListener('input', () => invalidateSearch());
 els.searchVersion.addEventListener('change', () => invalidateSearch());
@@ -2097,12 +2171,30 @@ els.importDrop.addEventListener('drop', (event) => {
   queueFiles(event.dataTransfer?.files);
 });
 els.importConfirm.addEventListener('click', onConfirmImport);
-els.importCourse.addEventListener('change', renderImportDestination);
-els.importName.addEventListener('input', renderImportDestination);
+els.importChange.addEventListener('click', () => {
+  const opening = els.importTargetChoice.hidden;
+  els.importChange.setAttribute('aria-expanded', String(opening));
+  renderImportDestination();
+  if (opening) els.importCourse.focus();
+});
+els.importCourse.addEventListener('change', () => {
+  els.importChange.setAttribute('aria-expanded', 'false');
+  renderImportDestination();
+  (els.importNameLabel.hidden ? els.importChange : els.importName).focus();
+});
+els.importName.addEventListener('input', () => {
+  state.importSuggestion = null;
+  renderImportDestination();
+});
 els.importCancel.addEventListener('click', onCancelImport);
 els.importOpen.addEventListener('click', () => state.importIndex && openCourse(state.importIndex.courseId));
+els.importReturn.addEventListener('click', () => {
+  showView('import');
+  els.importRetry.focus();
+});
 els.importReviewVersions.addEventListener('click', () => {
   if (els.importReviewVersions.hidden) return;
+  showView('import');
   els.candidates.open = true;
   els.candidateSummary.focus();
 });
@@ -2133,6 +2225,8 @@ const { reset: resetTutor, changeContext: changeTutorContext, focusQuestion } = 
 els.conceptAsk.addEventListener('click', focusQuestion);
 els.studyFiles.addEventListener('click', () => setStudyMode('files'));
 els.studyTopics.addEventListener('click', () => setStudyMode('topics'));
+els.studyMaterialQuery.addEventListener('input', renderStudyFiles);
+els.studyMaterialSort.addEventListener('change', renderStudyFiles);
 $('open-tutor').addEventListener('click', focusQuestion);
 els.language.addEventListener('change', async () => {
   if (!TUTOR_LANGUAGES.includes(els.language.value) || els.language.value === state.language) return;

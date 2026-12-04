@@ -40,11 +40,21 @@
         <h2 id="chapter-heading" data-copy>Course materials</h2>
         <div class="study-switch" role="group" aria-labelledby="study-browse-label">
           <span id="study-browse-label" class="visually-hidden" data-copy>Browse course materials</span>
-          <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-file-list" data-copy>Files</button>
+          <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-materials" data-copy>Teacher materials</button>
           <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>Topics</button>
         </div>
         <p id="study-coverage" class="status" role="status"></p>
-        <ul id="study-file-list" class="chapters"></ul>
+        <div id="study-materials">
+          <div id="study-material-controls" class="search-controls" hidden>
+            <label><span data-copy>Filter course files</span><input id="study-material-query" type="search" autocomplete="off"></label>
+            <label><span data-copy>Sort files</span><select id="study-material-sort">
+              <option value="name" data-copy>A–Z</option>
+              <option value="latest" data-copy>Latest</option>
+            </select></label>
+          </div>
+          <p id="study-material-empty" class="hint" role="status" hidden></p>
+          <ul id="study-file-list" class="chapters"></ul>
+        </div>
         <div id="study-topic-list" hidden>
         <h3 data-copy>Provisional topics</h3>
         <p id="study-topics-empty" data-copy>Index materials to see local chapters and concepts.</p>
@@ -66,6 +76,19 @@
         </div>
         <p id="courses-empty" class="hint" data-copy>No courses yet. Add materials to create your first course.</p>
         <ul id="course-cards" class="course-cards"></ul>
+      </section>
+      <section id="import-feedback" class="card" aria-label="Import results" hidden>
+        <p id="import-index-status" class="status" role="status" hidden></p>
+        <details id="import-index-details" class="pending-files" hidden>
+          <summary data-copy>Indexing details</summary>
+          <ul id="import-index-issues"></ul>
+        </details>
+        <div class="import-actions">
+          <button id="import-open-course" type="button" class="primary" hidden data-copy>Open course</button>
+          <button id="import-review-versions" type="button" class="secondary" aria-controls="candidates" aria-expanded="false" hidden data-copy>Review pending versions</button>
+          <button id="import-retry-index" type="button" class="secondary" hidden data-copy>Retry indexing saved files</button>
+          <button id="import-return" type="button" class="secondary" hidden data-copy>Review files that need attention</button>
+        </div>
       </section>
       <div id="import-view" class="workspace-column" hidden>
       <section class="import card" aria-labelledby="import-heading">
@@ -91,7 +114,9 @@
         </div>
         <div id="import-destination" hidden>
           <h3 data-copy>Review selection</h3>
-          <label><span data-copy>Import into</span><select id="import-course"></select></label>
+          <p id="import-target-summary"></p>
+          <button id="import-change" class="secondary" type="button" aria-controls="import-target-choice" aria-expanded="false" data-copy>Change</button>
+          <label id="import-target-choice" hidden><span data-copy>Import into</span><select id="import-course"></select></label>
           <label id="import-name-label" hidden><span data-copy>New course name</span><input id="import-name" type="text" maxlength="255" autocomplete="off" aria-describedby="import-conflict"></label>
           <p id="import-conflict" class="hint" role="status" hidden></p>
         </div>
@@ -101,16 +126,6 @@
           <button id="import-retry" type="button" class="secondary" hidden data-copy>Retry failed files</button>
         </div>
         <p id="import-status" class="status" role="status"></p>
-        <p id="import-index-status" class="status" role="status" hidden></p>
-        <details id="import-index-details" class="pending-files" hidden>
-          <summary data-copy>Indexing details</summary>
-          <ul id="import-index-issues"></ul>
-        </details>
-        <div class="import-actions">
-          <button id="import-open-course" type="button" class="primary" hidden data-copy>Open course</button>
-          <button id="import-review-versions" type="button" class="secondary" aria-controls="candidates" aria-expanded="false" hidden data-copy>Review pending versions</button>
-          <button id="import-retry-index" type="button" class="secondary" hidden data-copy>Retry indexing saved files</button>
-        </div>
       </section>
 
       <details id="candidates" class="candidates card" hidden>
