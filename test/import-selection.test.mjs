@@ -146,6 +146,8 @@ async function mockOriginalPdf(_courseId, _fileName, _hash, readBytes) {
   };
 }
 
+const fetchMocks = new WeakMap();
+
 async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), loadOriginal = mockOriginalPdf) {
   const appUrl = new URL('../src/main.js', import.meta.url);
   appUrl.searchParams.set('test', t.name);
@@ -267,7 +269,12 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   globalThis.selectionTestSplitTextLines = extractApi.splitTextLines;
   globalThis.selectionTestLoadPdfDocument = loadOriginal;
   globalThis.selectionTestExtractDocument = extractApi.extractDocument;
-  t.mock.method(globalThis, 'fetch', fetchResponse);
+  const fetchMock = fetchMocks.get(t);
+  if (fetchMock) {
+    fetchMock.mock.mockImplementation(fetchResponse);
+  } else {
+    fetchMocks.set(t, t.mock.method(globalThis, 'fetch', fetchResponse));
+  }
   t.after(() => {
     hook.deregister();
     delete globalThis.document;
@@ -301,6 +308,16 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   assert.equal(app.hidden, false);
   return { get, downloads };
 }
+
+test('reopening the app restores the original fetch when the UI fixture ends', async (t) => {
+  const originalFetch = globalThis.fetch;
+  await t.test('open two app instances in the same fixture', async (fixture) => {
+    const backend = await createBackend();
+    await openApp(fixture, backend);
+    await openApp(fixture, backend);
+  });
+  assert.equal(globalThis.fetch, originalFetch);
+});
 
 function chooseDestination(get, courseId, name = '') {
   get('import-course').value = courseId ?? 'new';
@@ -1250,8 +1267,9 @@ test('a selected chapter opens its original and supports localized mock loading,
   const preview = get('tutor-preview-form');
   const send = get('tutor-send-form');
   const event = { preventDefault() {} };
-  const chapter = get('local-chapters').children[0].children[1].children[0].children[0];
+  const chapter = get('local-chapters').children[0].children[0];
   await chapter.click();
+  assert.match(get('tutor-context').textContent, /^Chapter · notes\.txt/);
   assert.equal(get('concept-content').children[1].textContent, passage);
   assert.equal(get('concept-ask').hidden, false);
   get('concept-ask').handlers.click();
@@ -1281,6 +1299,7 @@ test('a selected chapter opens its original and supports localized mock loading,
   const citation = answer.children.find((child) => child.textContent?.includes('Line 1'));
   await citation.children[0].click();
   assert.equal(citation.children.at(-1).dataset.hash, imported[0].hash);
+  assert.equal(answer.children.length, 0);
 
   await preview.handlers.submit({ ...event, submitter: { value: 'course_outline' } });
   get('tutor-invite').value = invite;
@@ -1288,7 +1307,7 @@ test('a selected chapter opens its original and supports localized mock loading,
   await send.handlers.submit(event);
   assert.deepEqual(requests.map(({ operation }) => operation), ['tutor_answer', 'course_outline']);
   assert.equal(get('tutor-outline').children.at(-1).href, '#study');
-  assert.match(answer.children[2].textContent, /Evidence incomplete/);
+  assert.equal(answer.children.length, 0);
   get('workspace-language').value = 'ms';
   await get('workspace-language').handlers.change();
   assert.equal(document.documentElement.lang, 'ms');
@@ -1300,6 +1319,8 @@ test('a selected chapter opens its original and supports localized mock loading,
   assert.equal(requests[2].language, 'ms');
   assert.match(answer.children[3].textContent, /Petikan kursus berkaitan.*Retrieval practice/);
 
+  const added = await importFiles(backend, courseId, [{ name: 'z-notes.txt', bytes: bytesOf('A new source for this revision.') }]);
+  await extractApi.extractDocument(backend, courseId, 'z-notes.txt', added.imported[0].hash);
   get('workspace-language').value = 'zh';
   await get('workspace-language').handlers.change();
   assert.equal(document.documentElement.lang, 'zh');
@@ -1308,11 +1329,13 @@ test('a selected chapter opens its original and supports localized mock loading,
   get('tutor-consent').checked = true;
   await send.handlers.submit(event);
   assert.equal(requests[3].language, 'zh');
+  assert.notEqual(requests[3].materialRevision, requests[1].materialRevision);
   assert.equal(requests[3].sources[0].id, source.id);
   assert.equal(get('mock-chapters-group').hidden, false);
   assert.match(get('tutor-outline').children[1].textContent, /有可用证据/);
   const concept = get('mock-chapters').children[0].children[1].children[0].children[0];
   await concept.click();
+  assert.match(get('tutor-context').textContent, /^概念 · recall/);
   assert.equal(get('concept-content').children[0].textContent, 'recall');
   get('course-select').value = otherCourse;
   await get('course-select').handlers.change();
@@ -1367,7 +1390,7 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   const context = get('tutor-context');
   const excerpts = get('tutor-excerpts');
   const sendForm = get('tutor-send-form');
-  const preview = () => get('tutor-preview-form').handlers.submit(event);
+  const preview = (submitter) => get('tutor-preview-form').handlers.submit({ ...event, submitter });
   const send = () => {
     get('tutor-invite').value = invite;
     get('tutor-consent').checked = true;
@@ -1376,6 +1399,8 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   const files = get('study-file-list').children;
   get('tutor-question').value = 'What is retrieval practice?';
   await files[0].children[0].click();
+  assert.match(context.textContent, /^File · Week 1 recall\.pdf/);
+  assert.equal(get('tutor-explain').hidden, false);
   const controls = get('original-controls').children;
   await preview();
   assert.match(excerpts.children[1].textContent, /Page 1.*strengthens recall/);
@@ -1387,6 +1412,7 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   assert.equal(sent.length, 0);
   await preview();
   assert.match(excerpts.children[1].textContent, /Page 2.*rehearses recall/);
+  assert.ok(excerpts.children.slice(1).every(({ textContent }) => /Week 1 recall\.pdf · Page 2/.test(textContent)));
   const pendingSend = send();
   const signal = await mockEntered.promise;
   assert.equal(sent[0].sources[0].excerpt, pdfPages[1]);
@@ -1408,7 +1434,7 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   const heldLocation = holdNextResult(t, backend);
   const previousPage = controls[1].click();
   await heldLocation.ready;
-  assert.equal(context.hidden, true);
+  assert.match(context.textContent, /Page 1$/);
   const pendingPreview = preview();
   assert.equal(sendForm.hidden, true);
   await controls[2].click();
@@ -1426,6 +1452,13 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   assert.equal(sendForm.hidden, true);
   await preview();
   assert.match(excerpts.children[1].textContent, /Line 82.*improves recall/);
+  await preview({ value: 'lesson_summary' });
+  assert.equal(sent.length, 1);
+  assert.deepEqual(excerpts.children.map(({ textContent }) => textContent), [`${notes} · Line 82 — ${textLines.at(-1)}`]);
+  await send();
+  assert.equal(sent[1].operation, 'lesson_summary');
+  assert.match(get('tutor-answer').children[0].textContent, /Lesson summary preview/);
+  assert.match(get('tutor-answer').children[1].textContent, /Synthetic mock · Evidence incomplete/);
 });
 
 test('Study Space switches between partial files, exact original locations and a focused concept quiz', async (t) => {
@@ -1487,8 +1520,8 @@ test('Study Space switches between partial files, exact original locations and a
   await get('original-controls').children[2].click();
   assert.equal(firstSignal.aborted, true);
   assert.equal(get('original-content').children[0].dataset.page, '2');
-  assert.equal(get('tutor-context').hidden, true);
-  assert.equal(get('tutor-context').textContent, '');
+  assert.equal(get('tutor-context').hidden, false);
+  assert.ok(get('tutor-context').textContent.endsWith(`${slides} · Page 2`));
   get('study-topics').click();
   assert.equal(fileList.hidden, true);
   assert.equal(get('study-topic-list').hidden, false);

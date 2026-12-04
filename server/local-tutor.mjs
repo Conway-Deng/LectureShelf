@@ -8,12 +8,12 @@ import { TUTOR_API } from '../src/shelf-tutor-contract.mjs';
 import worker, { TutorLedger } from '../worker/index.mjs';
 
 // Reuse the Worker admission, adapter and quota ledger with process-local SQLite.
-export function createLocalTutorServer({ invite, scenario, root } = {}) {
+export function createLocalTutorServer({ invite, scenario, root, databasePath, transport } = {}) {
   if (typeof invite !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/u.test(invite)) {
     throw new Error('Set TUTOR_MOCK_INVITE to a generated local invite.');
   }
   const dist = createDistServer({ root });
-  const database = new DatabaseSync(':memory:');
+  const database = new DatabaseSync(databasePath ?? resolve('server', 'local-tutor.sqlite'));
   const storage = {
     sql: {
       exec(query, ...parameters) {
@@ -37,7 +37,7 @@ export function createLocalTutorServer({ invite, scenario, root } = {}) {
     },
   };
   const env = { TUTOR_MODE: 'local_mock', TUTOR_MOCK_INVITE: invite, TUTOR_MOCK_SCENARIO: scenario };
-  const ledger = new TutorLedger({ storage }, env);
+  const ledger = new TutorLedger({ storage }, env, transport);
   const stub = { fetch: (url, init) => ledger.fetch(new Request(url, init)) };
   env.TUTOR_LEDGER = { idFromName: (name) => name, get: () => stub };
 
@@ -74,6 +74,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const server = createLocalTutorServer({
     invite: process.env.TUTOR_MOCK_INVITE,
     scenario: process.env.TUTOR_MOCK_SCENARIO,
+    ...(process.env.TUTOR_MOCK_DB && { databasePath: resolve(process.env.TUTOR_MOCK_DB) }),
   });
   server.listen(port, '127.0.0.1', () => console.log(`LectureShelf local mock at http://127.0.0.1:${port}`));
 }

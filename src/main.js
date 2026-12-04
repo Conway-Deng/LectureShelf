@@ -112,6 +112,7 @@ const state = {
   importAbort: null,
   language: 'en',
   selectedConcept: null,
+  tutorSelection: null,
   selection: null,
   readerTarget: null,
   workspaceCourse: null,
@@ -343,6 +344,7 @@ function clearStudySelection() {
   state.selection = null;
   state.readerTarget = null;
   state.selectedConcept = null;
+  state.tutorSelection = null;
   els.reader.hidden = true;
   els.readerControls.replaceChildren();
   els.readerContent.replaceChildren();
@@ -355,9 +357,19 @@ function clearStudySelection() {
 }
 
 function renderTutorContext() {
+  const selection = state.tutorSelection;
   const ref = state.selectedConcept;
-  els.tutorContext.hidden = !ref;
-  els.tutorContext.textContent = ref ? `${ref.fileName} · ${locationText(ref)}` : '';
+  const course = state.courses.find(({ id }) => id === state.courseId);
+  const labels = { file: 'File', chapter: 'Chapter', concept: 'Concept' };
+  const location = ref ? locationText(ref) : '';
+  const context = selection
+    ? [labels[selection.type] ? t(labels[selection.type]) : '', selection.label,
+      selection.label === selection.fileName ? '' : selection.fileName,
+      selection.location === location ? '' : selection.location, location]
+    : [t('Course'), course ? courseLabel(course) : ''];
+  els.tutorContext.hidden = !state.courseId;
+  els.tutorContext.textContent = state.courseId ? context.filter(Boolean).join(' · ') : '';
+  $('tutor-explain').hidden = $('tutor-example').hidden = !selection;
 }
 
 function resetStudyWorkspace(courseId) {
@@ -378,9 +390,9 @@ function resetStudyWorkspace(courseId) {
   resetTutor(courseId);
 }
 
-function beginStudySelection({ keepAnswer = false } = {}) {
+function beginStudySelection() {
   clearStudySelection();
-  changeTutorContext({ keepAnswer });
+  changeTutorContext();
   const controller = new AbortController();
   state.selection = controller;
   return controller.signal;
@@ -394,10 +406,13 @@ function workspaceButton(title, action) {
   return button;
 }
 
-function chapterButton(title, ref, isCurrent, passages = []) {
+function chapterButton(title, ref, isCurrent, { type = 'concept', from = ref.number, to = ref.number, passages = [] } = {}) {
   return workspaceButton(title, async () => {
     if (!isCurrent() || ref.courseId !== state.courseId) return;
     const signal = beginStudySelection();
+    const { courseId, fileName, hash } = ref;
+    state.tutorSelection = { type, courseId, fileName, hash, from, to, label: title };
+    renderTutorContext();
     const active = () => !signal.aborted && ref.courseId === state.courseId && isCurrent();
     try {
       const resolved = await resolveSourceRef(state.backend, ref);
@@ -453,7 +468,7 @@ function renderMockChapters(outline, snapshot) {
       concepts.append(conceptItem);
     }
     const titleSource = chapter.citations.find(({ quote }) => quote.includes(chapter.title));
-    item.append(chapterButton(chapter.title, snapshot.refs.get(titleSource?.sourceId) ?? ref, active), concepts);
+    item.append(chapterButton(chapter.title, snapshot.refs.get(titleSource?.sourceId) ?? ref, active, { type: 'chapter' }), concepts);
     els.mockChapters.append(item);
   }
 }
@@ -704,11 +719,15 @@ function renderStudyTopics({ chapters, courseId }) {
   for (const chapter of chapters) {
     const item = document.createElement('li');
     const concepts = document.createElement('ol');
-    item.append(studyText('strong', chapter.title), concepts);
-    for (const { id, title, ref, passages } of chapter.concepts) {
+    const { ref, from } = chapter.concepts[0];
+    const { to } = chapter.concepts.at(-1);
+    const activeChapter = () => courseId === state.courseId && state.topicButtons.has(chapter.concepts[0].id);
+    const passages = chapter.concepts.flatMap((concept) => concept.passages).slice(0, 4);
+    item.append(chapterButton(chapter.title, ref, activeChapter, { type: 'chapter', from, to, passages }), concepts);
+    for (const { id, title, ref, from, to, passages } of chapter.concepts) {
       const concept = document.createElement('li');
       const active = () => courseId === state.courseId && state.topicButtons.has(id);
-      const button = chapterButton(title, ref, active, passages);
+      const button = chapterButton(title, ref, active, { from, to, passages });
       state.topicButtons.set(id, button);
       concept.append(button);
       concepts.append(concept);
@@ -1079,10 +1098,12 @@ async function onOpenReference(ref, anchor, isCurrent = () => true) {
 async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurrent = () => true } = {}) {
   if (courseId !== state.courseId || !isCurrent()) return;
   clearError();
-  const signal = beginStudySelection({ keepAnswer: Boolean(ref) });
+  const signal = beginStudySelection();
   const active = () => courseId === state.courseId && !signal.aborted;
   const readerTarget = { courseId, fileName, hash, pinned: Boolean(ref) };
   state.readerTarget = readerTarget;
+  state.tutorSelection = { type: 'file', courseId, fileName, hash, label: fileName };
+  renderTutorContext();
   markStudySelection();
   state.manualView = true;
   showView('study');
@@ -1096,8 +1117,13 @@ async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurre
   let locationRequest = 0;
   function updateContext(start, end) {
     const request = ++locationRequest;
-    changeTutorContext({ keepAnswer: request === 1 && Boolean(ref) });
+    changeTutorContext();
     state.selectedConcept = null;
+    if (request > 1 || ref) {
+      const location = start === end ? `${t(kindForFileName(fileName) === 'pdf-page' ? 'Page' : 'Line')} ${start}`
+        : `${t('Lines')} ${start}–${end}`;
+      state.tutorSelection = { type: 'page', courseId, fileName, hash, from: start, to: end, label: fileName, location };
+    }
     renderTutorContext();
     readerTarget.contextReady = listExtractedPages(state.backend, courseId, fileName, hash).then(({ pages }) => {
       if (!active() || request !== locationRequest) return;
@@ -1588,7 +1614,8 @@ els.importRetry.addEventListener('click', () => {
 const { reset: resetTutor, changeContext: changeTutorContext, focusQuestion } = setupTutor({
   getScope: () => ({
     backend: state.backend, courseId: state.courseId, extracting: state.extractKey?.courseId === state.courseId,
-    language: state.language, selectedRef: state.selectedConcept, contextReady: state.readerTarget?.contextReady,
+    language: state.language, materialRevision: state.courseMap?.materialRevision, selection: state.tutorSelection,
+    selectedRef: state.selectedConcept, contextReady: state.readerTarget?.contextReady,
   }),
   appendReferenceActions,
   locationText,

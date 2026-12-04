@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { mock } from 'node:test';
-import { parseTutorRequest, parseTutorResult, REQUEST_WINDOW_MS, tutorEvidenceAnswer } from '../src/shelf-tutor-contract.mjs';
+import { parseExternalSourceRequest, parseTutorRequest, parseTutorResult, REQUEST_WINDOW_MS, TUTOR_API, tutorEvidenceAnswer } from '../src/shelf-tutor-contract.mjs';
 import { previewTutor, tutorSourcesAreCurrent } from '../src/shelf-tutor.mjs';
 import { applyCandidate, ensureCourse, getVersionBytes, importFiles } from '../src/shelf-import.mjs';
 import { extractDocument } from '../src/shelf-extract.mjs';
@@ -10,6 +14,7 @@ import { createBackend } from './backend/node-backend.mjs';
 // Load the entry before its dependencies are cached so the probe covers startup.
 const { default: worker, TutorLedger } = await importWorkerWithoutStartupRandomness();
 const { ILMU_MODEL, ILMU_URL, syntheticChatCompletion } = await import('../worker/ilmu-mock.mjs');
+const { createLocalTutorServer } = await import('../server/local-tutor.mjs');
 
 async function importWorkerWithoutStartupRandomness() {
   const prohibitRandomness = () => { throw new Error('Worker startup must not generate random values'); };
@@ -42,6 +47,7 @@ function payload(operation = 'tutor_answer') {
     consent: { accepted: true, courseId, sourceIds: ['s1'] },
   };
   if (operation === 'tutor_answer') input.question = 'What is retrieval practice?';
+  if (operation === 'course_outline') input.materialRevision = 'a'.repeat(64);
   return input;
 }
 
@@ -94,12 +100,13 @@ function harness(t, { scenario, transport } = {}) {
       body: method === 'POST' ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
     }), env,
   );
-  return { calls, env, rows, send };
+  const outlines = () => database.prepare('SELECT * FROM tutor_outlines').all();
+  return { calls, env, rows, outlines, send };
 }
 
-test('two English mock operations share the fixed non-streaming Chat Completions adapter and keep independent output shapes', async (t) => {
+test('all mock operations share the fixed non-streaming Chat Completions adapter and keep independent output shapes', async (t) => {
   const { calls, rows, send } = harness(t);
-  for (const operation of ['course_outline', 'tutor_answer']) {
+  for (const operation of ['course_outline', 'lesson_summary', 'worked_example', 'tutor_answer']) {
     const input = payload(operation);
     const response = await send(input);
     assert.equal(response.status, 200);
@@ -113,9 +120,9 @@ test('two English mock operations share the fixed non-streaming Chat Completions
     assert.equal(content.citations[0].sourceId, 's1');
     assert.ok(citationText.includes(content.citations[0].quote));
     assert.equal('outline' in result, operation === 'course_outline');
-    assert.equal('answer' in result, operation === 'tutor_answer');
+    assert.equal('answer' in result, operation !== 'course_outline');
   }
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
   const authorization = calls[0].request.headers.get('Authorization');
   assert.ok(/^Bearer [0-9a-f-]{36}$/.test(authorization));
   for (const { url, request } of calls) {
@@ -325,6 +332,7 @@ test('Malay and Chinese Flash fixtures keep original evidence with localized res
       input.language = language;
       input.sources[0].excerpt = excerpt;
       if (operation === 'tutor_answer') input.question = question;
+      else input.materialRevision = (language === 'ms' ? 'b' : 'c').repeat(64);
       const response = await send(input);
       assert.equal(response.status, 200);
       const result = await response.json();
@@ -448,6 +456,141 @@ test('parallel unique requests obey the rolling request cap', async (t) => {
   assert.equal(calls.length, 4);
 });
 
+test('outline claims survive concurrent IDs and daily cleanup; cached citations require the same course, language and excerpts', async (t) => {
+  let time = Date.now();
+  t.mock.method(Date, 'now', () => time);
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { calls, rows, outlines, send } = harness(t, {
+    async transport(...args) {
+      arrived.resolve();
+      await release.promise;
+      return syntheticChatCompletion(...args);
+    },
+  });
+  const input = payload('course_outline');
+  assert.equal((await send({ ...input, materialRevision: undefined })).status, 400);
+  const withoutEvidence = { ...input, sources: [], consent: { ...input.consent, sourceIds: [] } };
+  assert.equal((await (await send(withoutEvidence)).json()).status, 'incomplete');
+  assert.equal(outlines().length, 0);
+  assert.equal(calls.length, 0);
+  const fresh = (changes = {}) => ({ ...input, requestId: crypto.randomUUID(), issuedAt: Date.now(), ...changes });
+  const first = send(input);
+  await arrived.promise;
+  try {
+    const duplicate = await send(fresh());
+    assert.equal(duplicate.status, 409);
+    assert.equal((await duplicate.json()).reason, 'outline_used');
+    assert.equal(rows().length, 1);
+    assert.equal(calls.length, 1);
+  } finally {
+    release.resolve();
+  }
+  const original = await (await first).json();
+  assert.equal(original.status, 'complete');
+  assert.equal(outlines().length, 1);
+  assert.ok(!JSON.stringify(outlines()).includes(citationText));
+
+  time += 24 * 60 * minute + 1;
+  const cached = await send(fresh());
+  assert.equal(cached.status, 200);
+  assert.deepEqual(await cached.json(), original);
+  assert.equal(rows().length, 0);
+  for (const changes of [{ language: 'zh' }, { sources: [{ ...input.sources[0], excerpt: 'Different consented excerpt.' }] }]) {
+    const response = await send(fresh(changes));
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).reason, 'outline_used');
+  }
+  assert.equal(calls.length, 1);
+  const otherCourse = 'course_two';
+  const independent = fresh({ courseId: otherCourse, sources: [{ ...input.sources[0], courseId: otherCourse }],
+    consent: { ...input.consent, courseId: otherCourse } });
+  assert.equal((await send(independent)).status, 200);
+  assert.equal((await send(fresh({ materialRevision: 'd'.repeat(64) }))).status, 200);
+  assert.equal(calls.length, 3);
+});
+
+test('localhost Tutor restores exact outline citations after reopening its SQLite ledger', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lecture-shelf-tutor-'));
+  const databasePath = join(directory, 'tutor.sqlite');
+  t.after(async () => {
+    await rm(databasePath, { force: true });
+    await rmdir(directory);
+  });
+  let calls = 0;
+  const transport = (...args) => {
+    calls += 1;
+    return syntheticChatCompletion(...args);
+  };
+  const input = payload('course_outline');
+  async function withLocalServer(run) {
+    const server = createLocalTutorServer({ invite, databasePath, transport });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    try {
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const send = (language, inviteHeaders = { 'X-Tutor-Invite': invite }) => fetch(`${origin}${TUTOR_API}`, {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json', ...inviteHeaders },
+        body: JSON.stringify({ ...input, language, issuedAt: Date.now(), requestId: crypto.randomUUID() }),
+      });
+      return await run(send);
+    } finally {
+      await once(server.close(), 'close');
+    }
+  }
+
+  const original = await withLocalServer(async (send) => {
+    for (const headers of [{}, { 'X-Tutor-Invite': crypto.randomUUID() }]) {
+      const denied = await send('en', headers);
+      assert.equal(denied.status, 403);
+      assert.equal((await denied.json()).reason, 'invite');
+    }
+    const response = await send('en');
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.status, 'complete');
+    assert.deepEqual(result.outline[0].citations, [{ sourceId: input.sources[0].id, quote: citationText }]);
+    return result;
+  });
+  assert.equal(calls, 1);
+
+  await withLocalServer(async (send) => {
+    const cached = await send('en');
+    assert.equal(cached.status, 200);
+    assert.deepEqual(await cached.json(), original);
+    const differentLanguage = await send('ms');
+    assert.equal(differentLanguage.status, 409);
+    assert.equal((await differentLanguage.json()).reason, 'outline_used');
+  });
+  assert.equal(calls, 1);
+});
+
+for (const scenario of ['refusal', 'timeout', 'bad_quote']) {
+  test(`an outline ${scenario} falls back and keeps its claim across days`, async (t) => {
+    let time = Date.now();
+    t.mock.method(Date, 'now', () => time);
+    const { calls, outlines, send } = harness(t, { scenario });
+    const input = payload('course_outline');
+    assert.equal((await send(input)).status, 503);
+    assert.equal(outlines()[0].offsets, null);
+    time += 24 * 60 * minute + 1;
+    const response = await send({ ...input, requestId: crypto.randomUUID(), issuedAt: time });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).reason, 'outline_used');
+    assert.equal(calls.length, 1);
+  });
+}
+
+test('external query authorization is separate and carries no course sources', async (t) => {
+  const { calls, send } = harness(t);
+  const external = { query: 'open textbooks on retrieval practice', consent: { accepted: true, purpose: 'external_search' } };
+  assert.deepEqual(parseExternalSourceRequest(external), external);
+  assert.equal(parseExternalSourceRequest({ ...external, sources: payload().sources }), null);
+  assert.equal(parseExternalSourceRequest({ ...external, consent: payload().consent }), null);
+  assert.equal((await send({ ...payload(), external })).status, 400);
+  assert.equal(calls.length, 0);
+});
+
 test('the rolling daily cap survives minute rollover and rejects an expired original request', async (t) => {
   let time = Date.now();
   t.mock.method(Date, 'now', () => time);
@@ -498,7 +641,7 @@ test('in-flight token reservations enforce the token cap before the request cap'
 });
 
 for (const scenario of ['400', '401', '402', '403', '429', '500', '503', 'timeout',
-  'unknown_usage', 'truncated', 'cross_course', 'bad_source']) {
+  'unknown_usage', 'truncated', 'cross_course', 'bad_source', 'bad_quote', 'refusal']) {
   test(`fixture ${scenario} returns a sanitized fallback and keeps the reservation without replay`, async (t) => {
     const logs = ['log', 'warn', 'error'].map((key) => t.mock.method(console, key, () => {}));
     const { calls, rows, send } = harness(t, { scenario });
@@ -509,7 +652,7 @@ for (const scenario of ['400', '401', '402', '403', '429', '500', '503', 'timeou
     assert.equal(response.status, 503);
     assert.equal(value?.status, 'unavailable');
     const reason = scenario === 'unknown_usage' ? 'unknown_usage'
-      : ['truncated', 'cross_course', 'bad_source'].includes(scenario) ? 'invalid_response' : 'provider_unavailable';
+      : ['truncated', 'cross_course', 'bad_source', 'bad_quote', 'refusal'].includes(scenario) ? 'invalid_response' : 'provider_unavailable';
     assert.equal(value.reason, reason);
     assert.ok(!body.includes(invite) && !body.includes(citationText) && !body.includes('x-lectureshelf-mock'));
     assert.equal((await send(input)).status, 409);
@@ -616,4 +759,30 @@ test('representative outline sources span files and Tutor prioritizes a selected
   const answer = await previewTutor(backend, courseId, 'tutor_answer', 'Explain retrieval technique', { selectedRef });
   assert.deepEqual(answer.refs.get(answer.sources[0].id), selectedRef);
   assert.equal(answer.sources[0].id, outline.sources.find(({ id }) => outline.refs.get(id) === selectedRef).id);
+});
+
+test('outline waits for extraction and unrelated material changes invalidate scoped Tutor evidence', async () => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Course revisions');
+  const { imported } = await importFiles(backend, courseId, [
+    { name: 'one.txt', bytes: new TextEncoder().encode('Retrieval practice strengthens recall.\nAnother passage.') },
+    { name: 'two.txt', bytes: new TextEncoder().encode('Retrieval practice supports long-term memory.') },
+  ]);
+  const [one, two] = imported;
+  await extractDocument(backend, courseId, one.fileName, one.hash);
+  const unready = await previewTutor(backend, courseId, 'course_outline');
+  assert.equal(unready.outlineReady, false);
+  assert.deepEqual(unready.sources, []);
+
+  const selection = { courseId, fileName: one.fileName, hash: one.hash, type: 'concept', label: 'Retrieval', from: 1, to: 1 };
+  const preview = await previewTutor(backend, courseId, 'worked_example', '', { selection });
+  assert.deepEqual(preview.sources.map(({ excerpt }) => excerpt), ['Retrieval practice strengthens recall.']);
+  assert.equal(await tutorSourcesAreCurrent(backend, preview), true);
+  await extractDocument(backend, courseId, two.fileName, two.hash);
+  assert.equal(await tutorSourcesAreCurrent(backend, preview), false);
+  const ready = await previewTutor(backend, courseId, 'course_outline');
+  assert.equal(ready.outlineReady, true);
+  assert.notEqual(ready.materialRevision, unready.materialRevision);
+  const example = await previewTutor(backend, courseId, 'worked_example', '', { selection });
+  assert.deepEqual(example.sources.map(({ excerpt }) => excerpt), preview.sources.map(({ excerpt }) => excerpt));
 });

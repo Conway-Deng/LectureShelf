@@ -145,16 +145,18 @@
 
       <details id="tutor-panel" class="card tutor-drawer" hidden open>
         <summary><span id="tutor-heading" data-copy>Course Tutor</span><span id="tutor-mock-label" class="mock-label" data-copy>Local mock</span></summary>
-        <p id="tutor-context" class="hint" hidden></p>
+        <p id="tutor-context" class="hint" aria-live="polite" hidden></p>
         <p id="tutor-static-fallback" hidden><a id="tutor-fallback-link" href="#study" data-copy>Open the local study plan</a></p>
         <form id="tutor-preview-form" class="search-form" hidden>
           <p class="hint" data-copy>This local mock uses matching excerpts from the active course.</p>
           <label>
-            <span data-copy>Question about this course or concept</span>
+            <span data-copy>Your question</span>
             <input id="tutor-question" type="text" maxlength="400" autocomplete="off">
           </label>
           <div class="search-controls">
             <button type="submit" value="tutor_answer" data-copy>Preview Tutor answer</button>
+            <button id="tutor-explain" type="submit" value="lesson_summary" class="secondary" hidden data-copy>Explain this</button>
+            <button id="tutor-example" type="submit" value="worked_example" class="secondary" hidden data-copy>Preview example</button>
             <button type="submit" value="course_outline" class="secondary" data-copy>Preview course outline</button>
           </div>
         </form>

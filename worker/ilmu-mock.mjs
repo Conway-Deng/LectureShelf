@@ -48,7 +48,7 @@ function mockContent(input) {
     return chapters.length ? chapters : null;
   }
   for (const { id, excerpt } of input.sources) {
-    if (tutorEvidenceQuote(excerpt, input.question, input.language)) {
+    if (input.operation !== 'tutor_answer' || tutorEvidenceQuote(excerpt, input.question, input.language)) {
       return { text: tutorEvidenceAnswer(input.language, excerpt), citations: [{ sourceId: id, quote: excerpt }] };
     }
   }
@@ -79,6 +79,7 @@ export async function syntheticChatCompletion(url, request, scenario) {
   if (scenario === 'cross_course') result.courseId = 'another_course';
   const citations = result.answer?.citations ?? result.outline?.[0].citations;
   if (scenario === 'bad_source' && citations?.length) citations[0].sourceId = 'unlisted';
+  if (scenario === 'bad_quote' && citations?.length) citations[0].quote += '\u2026';
   return Response.json({
     id: 'chatcmpl-synthetic',
     object: 'chat.completion',
@@ -87,7 +88,7 @@ export async function syntheticChatCompletion(url, request, scenario) {
     choices: [{
       index: 0,
       finish_reason: scenario === 'truncated' ? 'length' : 'stop',
-      message: { role: 'assistant', content: JSON.stringify(result) },
+      message: { role: 'assistant', content: JSON.stringify(result), ...(scenario === 'refusal' && { refusal: 'Synthetic refusal' }) },
     }],
     usage: scenario === 'unknown_usage' ? null : { prompt_tokens: 64, completion_tokens: 128, total_tokens: 192 },
   });

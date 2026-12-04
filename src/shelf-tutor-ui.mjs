@@ -10,7 +10,9 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
   const consent = get('consent');
   const status = get('status');
   const excerpts = get('excerpts');
-  const outputs = { course_outline: get('outline'), tutor_answer: get('answer') };
+  const outputFor = (operation) => get(operation === 'course_outline' ? 'outline' : 'answer');
+  const headings = { course_outline: 'Course outline', lesson_summary: 'Lesson summary preview',
+    worked_example: 'Example preview', tutor_answer: 'Tutor preview' };
   let preview;
   let pending;
   let generation = 0;
@@ -30,19 +32,20 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
     clearPreview();
     question.value = '';
     status.textContent = '';
-    for (const output of Object.values(outputs)) output.replaceChildren();
+    get('outline').replaceChildren();
+    get('answer').replaceChildren();
     renderMockChapters(null);
     panel.hidden = !courseId;
     panel.open = !globalThis.matchMedia?.('(max-width: 70rem)').matches;
   }
 
-  function changeContext({ keepAnswer = false } = {}) {
+  function changeContext() {
     generation++;
     pending?.abort();
     pending = null;
     clearPreview();
     status.textContent = '';
-    if (!keepAnswer) outputs.tutor_answer.replaceChildren();
+    get('answer').replaceChildren();
   }
 
   function openPractice() {
@@ -72,9 +75,9 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
   }
 
   function render(result, snapshot, isCurrent) {
-    const output = outputs[snapshot.operation];
+    const output = outputFor(snapshot.operation);
     output.replaceChildren();
-    add(output, 'h3', t(snapshot.operation === 'course_outline' ? 'Course outline' : 'Tutor preview'));
+    add(output, 'h3', t(headings[snapshot.operation]));
     if (snapshot.question) add(output, 'p', snapshot.question);
     if (result?.status === 'complete') add(output, 'p', t('Synthetic mock · Evidence available'));
     if (result?.status === 'incomplete') add(output, 'p', t('Synthetic mock · Evidence incomplete'));
@@ -92,7 +95,8 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
       references(output, result.answer.citations, snapshot, isCurrent);
     }
     if (!result || result.status !== 'complete') {
-      if (result?.status !== 'incomplete') add(output, 'p', t('Mock unavailable.'));
+      if (result?.status !== 'incomplete') add(output, 'p', t(result?.reason === 'outline_used'
+        ? 'A mock outline was already requested for this material revision.' : 'Mock unavailable.'));
       if (!result?.outline && !result?.answer) {
         references(output, snapshot.sources.map(({ id, excerpt }) => ({ sourceId: id, quote: excerpt })), snapshot, isCurrent);
       }
@@ -104,9 +108,17 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
 
   question.addEventListener('input', changeContext);
 
+  function scopeIsCurrent(scope, ticket) {
+    const current = getScope();
+    return generation === ticket && !current.extracting && scope.backend === current.backend
+      && scope.courseId === current.courseId && scope.language === current.language
+      && scope.materialRevision === current.materialRevision && scope.selection === current.selection;
+  }
+
   previewForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const { backend, courseId, extracting, language, contextReady } = getScope();
+    const scope = getScope();
+    const { backend, courseId, extracting, contextReady, selection } = scope;
     if (!courseId || pending) return;
     const operation = event.submitter?.value ?? 'tutor_answer';
     const goal = question.value.trim();
@@ -116,22 +128,33 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
       status.textContent = t(extracting ? 'Wait for extraction to finish.' : 'Enter a question to preview a Tutor answer.');
       return;
     }
+    if (!selection && ['lesson_summary', 'worked_example'].includes(operation)) return;
     status.textContent = t('Finding local evidence…');
     try {
-      if (operation === 'tutor_answer' && contextReady) {
-        await contextReady;
-        if (ticket !== generation || getScope().courseId !== courseId) return;
-      }
+      if (operation !== 'course_outline' && contextReady) await contextReady;
+      if (!scopeIsCurrent(scope, ticket)) return;
       const { selectedRef } = getScope();
-      const snapshot = await previewTutor(backend, courseId, operation, goal, { language, selectedRef });
-      if (ticket !== generation || getScope().courseId !== courseId) return;
-      preview = snapshot;
+      const snapshot = await previewTutor(backend, courseId, operation, goal, { ...scope, selectedRef });
+      if (!scopeIsCurrent(scope, ticket)) return;
+      const isCourseCurrent = () => getScope().courseId === courseId;
+      if (snapshot && (!snapshot.outlineReady || !snapshot.sources.length)) {
+        status.textContent = t(snapshot.outlineReady ? 'No matching local excerpts were found.' : 'Finish extracting the active course files to preview an outline.');
+        render({ status: 'incomplete' }, snapshot, isCourseCurrent);
+        return;
+      }
+      const currentSources = snapshot && await tutorSourcesAreCurrent(backend, snapshot);
+      if (!scopeIsCurrent(scope, ticket)) return;
+      if (!currentSources) {
+        status.textContent = t('Course evidence changed. Preview the current sources again.');
+        return;
+      }
+      preview = { snapshot, scope };
       if (snapshot.question) add(excerpts, 'p', snapshot.question);
       for (const { id, excerpt } of snapshot.sources) {
         const ref = snapshot.refs.get(id);
         add(excerpts, 'p', `${ref.fileName} · ${locationText(ref)} — ${excerpt}`);
       }
-      status.textContent = t(snapshot.sources.length ? 'Review the excerpts before sending.' : 'No matching local excerpts were found.');
+      status.textContent = t('Review the excerpts before sending.');
       sendForm.hidden = false;
     } catch {
       if (ticket === generation) status.textContent = t('Could not read local evidence. Use the local study plan.');
@@ -140,19 +163,17 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
 
   sendForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const { backend, courseId, extracting } = getScope();
-    if (!preview || preview.courseId !== courseId || preview.language !== getScope().language
-        || !invite.value || !consent.checked || pending || extracting) return;
-    const snapshot = preview;
+    if (!preview || !invite.value || !consent.checked || pending || !scopeIsCurrent(preview.scope, generation)) return;
+    const { snapshot, scope } = preview;
+    const { backend, courseId } = scope;
     const code = invite.value;
     const ticket = generation;
     const controller = new AbortController();
     pending = controller;
     clearPreview();
-    const isCurrent = () => ticket === generation && getScope().courseId === courseId;
+    const isCurrent = () => scopeIsCurrent(scope, ticket);
     const loading = t('Running the local mock…');
     status.textContent = loading;
-    let usableSources = false;
     try {
       if (!await tutorSourcesAreCurrent(backend, snapshot) || !isCurrent()) {
         if (isCurrent()) status.textContent = t('Course evidence changed. Preview the current sources again.');
@@ -164,10 +185,9 @@ export function setupTutor({ getScope, appendReferenceActions, locationText, ren
         if (isCurrent()) status.textContent = t('Course evidence changed. Preview the current sources again.');
         return;
       }
-      usableSources = true;
       if (isCurrent()) render(result, snapshot, () => getScope().courseId === courseId);
     } catch {
-      if (isCurrent()) render(null, usableSources ? snapshot : { ...snapshot, sources: [] }, isCurrent);
+      if (isCurrent()) status.textContent = t('Could not read local evidence. Use the local study plan.');
     } finally {
       if (pending === controller) {
         pending = null;

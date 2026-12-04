@@ -3,3 +3,4 @@ dist/
 test/.tmp/
 .env*
 .dev.vars*
+server/local-tutor.sqlite*

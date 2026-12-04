@@ -1,5 +1,5 @@
 import {
-  MAX_BODY_BYTES, REQUEST_WINDOW_MS, TUTOR_API, parseTutorRequest, tutorResult,
+  MAX_BODY_BYTES, REQUEST_WINDOW_MS, TUTOR_API, parseTutorRequest, parseTutorResult, tutorResult,
 } from '../src/shelf-tutor-contract.mjs';
 import { prepareIlmu, runIlmuMock, syntheticChatCompletion } from './ilmu-mock.mjs';
 
@@ -24,6 +24,40 @@ function unavailable(input, reason, status) {
 
 async function digest(value) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+}
+
+async function fingerprint(value) {
+  return Array.from(await digest(JSON.stringify(value)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function outlineOffsets(result, sources) {
+  return JSON.stringify({ status: result.status, chapters: result.outline.map(({ title, concepts, citations }) => ({
+    citations: citations.map(({ sourceId, quote }) => {
+      const index = sources.findIndex(({ id }) => id === sourceId);
+      return [index, sources[index].excerpt.indexOf(quote), quote.length];
+    }),
+    labels: [title, ...concepts].map((label) => {
+      const index = citations.findIndex(({ quote }) => quote.includes(label));
+      return [index, citations[index].quote.indexOf(label), label.length];
+    }),
+  })) });
+}
+
+function restoreOutline(input, offsets) {
+  try {
+    const { status, chapters } = JSON.parse(offsets);
+    const outline = chapters.map(({ citations: ranges, labels }) => {
+      const citations = ranges.map(([index, start, length]) => ({
+        sourceId: input.sources[index].id, quote: input.sources[index].excerpt.slice(start, start + length),
+      }));
+      const [title, ...concepts] = labels.map(([index, start, length]) =>
+        citations[index].quote.slice(start, start + length));
+      return { title, concepts, citations };
+    });
+    return parseTutorResult(tutorResult(input, status, outline), input);
+  } catch {
+    return null;
+  }
 }
 
 async function inviteMatches(env, candidate) {
@@ -99,6 +133,11 @@ export class TutorLedger {
       tokens INTEGER NOT NULL, state TEXT NOT NULL
     )`);
     this.sql.exec('CREATE INDEX IF NOT EXISTS tutor_requests_time ON tutor_requests(created_at)');
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS tutor_outlines (
+      course_id TEXT NOT NULL, revision TEXT NOT NULL, language TEXT NOT NULL,
+      source_fingerprint TEXT NOT NULL, offsets TEXT,
+      PRIMARY KEY (course_id, revision)
+    )`);
   }
 
   async fetch(request) {
@@ -106,25 +145,47 @@ export class TutorLedger {
     if (!input) return fallback('invalid_request', 400);
     const prepared = prepareIlmu(input);
     if (!prepared) return fallback('input_limit', 400);
-    const fingerprint = Array.from(await digest(JSON.stringify(input)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const [requestDigest, sourceDigest] = await Promise.all([
+      fingerprint(input), input.materialRevision && fingerprint(input.sources),
+    ]);
     const now = Date.now();
     if (Math.abs(now - input.issuedAt) > REQUEST_WINDOW_MS) return fallback('invalid_request', 400);
-    const rejection = this.storage.transactionSync(() => this.reserve(input.requestId, fingerprint, now, prepared.reserved));
-    if (rejection) return unavailable(input, rejection, rejection === 'quota' ? 429 : 409);
+    if (sourceDigest && !input.sources.length) return json(tutorResult(input, 'incomplete', null));
+    const admission = this.storage.transactionSync(() => this.reserve(input, requestDigest, sourceDigest, now, prepared.reserved));
+    if (admission?.reason) return unavailable(input, admission.reason, admission.reason === 'quota' ? 429 : 409);
+    if (admission?.offsets) {
+      const cached = restoreOutline(input, admission.offsets);
+      return cached ? json(cached) : unavailable(input, 'outline_used', 409);
+    }
 
     const { result, reason, tokens } = await runIlmuMock(prepared, input, this.scenario, this.transport);
     // Unknown usage keeps the full reservation, including when the request timed out.
-    this.sql.exec('UPDATE tutor_requests SET state = ?, tokens = ? WHERE id = ?',
-      result ? 'complete' : 'uncertain', tokens ?? prepared.reserved, input.requestId);
+    this.storage.transactionSync(() => {
+      this.sql.exec('UPDATE tutor_requests SET state = ?, tokens = ? WHERE id = ?',
+        result ? 'complete' : 'uncertain', tokens ?? prepared.reserved, input.requestId);
+      if (result?.outline) {
+        this.sql.exec('UPDATE tutor_outlines SET offsets = ? WHERE course_id = ? AND revision = ?',
+          outlineOffsets(result, input.sources), input.courseId, input.materialRevision);
+      }
+    });
     return result ? json(result) : unavailable(input, reason, 503);
   }
 
-  reserve(id, fingerprint, now, tokens) {
+  reserve(input, fingerprint, sourceDigest, now, tokens) {
+    const { requestId: id, courseId, materialRevision, language } = input;
     this.sql.exec('DELETE FROM tutor_requests WHERE created_at <= ?', now - DAY);
     const [previous] = this.sql.exec('SELECT fingerprint, state FROM tutor_requests WHERE id = ?', id).toArray();
     if (previous) {
-      if (previous.fingerprint !== fingerprint) return 'request_conflict';
-      return previous.state === 'reserved' ? 'request_in_progress' : 'request_used';
+      if (previous.fingerprint !== fingerprint) return { reason: 'request_conflict' };
+      return { reason: previous.state === 'reserved' ? 'request_in_progress' : 'request_used' };
+    }
+    if (sourceDigest) {
+      const [outline] = this.sql.exec('SELECT language, source_fingerprint, offsets FROM tutor_outlines WHERE course_id = ? AND revision = ?',
+        courseId, materialRevision).toArray();
+      if (outline) {
+        return outline.language === language && outline.source_fingerprint === sourceDigest && outline.offsets
+          ? { offsets: outline.offsets } : { reason: 'outline_used' };
+      }
     }
     const totals = this.sql.exec(`SELECT COUNT(*) AS daily_requests,
       COALESCE(SUM(tokens), 0) AS daily_tokens,
@@ -133,9 +194,13 @@ export class TutorLedger {
       FROM tutor_requests`, now - MINUTE, now - MINUTE).one();
     if (totals.minute_requests >= LIMITS.minuteRequests || totals.daily_requests >= LIMITS.dailyRequests
         || totals.minute_tokens + tokens > LIMITS.minuteTokens || totals.daily_tokens + tokens > LIMITS.dailyTokens) {
-      return 'quota';
+      return { reason: 'quota' };
     }
     this.sql.exec('INSERT INTO tutor_requests VALUES (?, ?, ?, ?, ?)', id, fingerprint, now, tokens, 'reserved');
+    if (sourceDigest) {
+      this.sql.exec('INSERT INTO tutor_outlines (course_id, revision, language, source_fingerprint) VALUES (?, ?, ?, ?)',
+        courseId, materialRevision, language, sourceDigest);
+    }
     return null;
   }
 }

@@ -1,26 +1,22 @@
 # Local Tutor preview
 
-Run these commands from the repository root with the pinned Wrangler dependency installed.
+Run these commands from the repository root.
 
 ```powershell
 npm.cmd run build
-$env:WRANGLER_SEND_METRICS = 'false'
-$tutorMockInvite = [guid]::NewGuid().ToString('N')
-Set-Clipboard -Value $tutorMockInvite
-npx.cmd --no-install wrangler dev --local --ip 127.0.0.1 --port 8787 --log-level error --show-interactive-dev-session=false --var TUTOR_MODE:local_mock --var "TUTOR_MOCK_INVITE:$tutorMockInvite"
+$env:TUTOR_MOCK_INVITE = [guid]::NewGuid().ToString('N')
+Set-Clipboard -Value $env:TUTOR_MOCK_INVITE
+node server/local-tutor.mjs 8787
 ```
 
-Use the origin `http://127.0.0.1:8787` and paste the generated invite into the Tutor form. The Tutor previews up to four active-course excerpts before requesting consent. A successful mock is labeled “Synthetic mock.” Extract a local file to exercise original references. The local study plan is available when the API is disabled or a request fails.
+Use `http://127.0.0.1:8787` and paste the generated invite into the Tutor form. When you select a file, page or line range, chapter, or concept, the Tutor shows that scope. Ask a question, select **Explain this**, or preview an example to review up to four excerpts of at most 400 characters each. Consent applies to the displayed excerpts on that request. Synthetic summaries, examples, and answers display related evidence as incomplete. Citations link to versioned originals. The local study plan is available when evidence is insufficient, the API is disabled, or a request fails.
 
-To simulate a provider failure, restart the local command with `--var TUTOR_MOCK_SCENARIO:402` appended. Other scenarios include `400`, `401`, `403`, `429`, `500`, `503`, `timeout`, `unknown_usage`, `truncated`, `cross_course`, and `bad_source`. Duplicate request IDs report ledger status without generating another completion.
+The course outline is available after the active imported files finish extraction and at least one contains indexed text. The Worker reserves quota and claims one outline attempt per course and material revision in a single transaction. The claim survives daily quota cleanup and includes failed attempts. For a new, authorized request in the same language with the same excerpt fingerprint, the Worker reconstructs the cached outline from citation and label offsets and validates it against the current excerpts. The ledger stores fingerprints and offsets. A cache miss after a claim falls back to the local study plan. The browser derives the revision from its committed course map. The local Worker uses that revision as a key, with origin, invite, consent, and quotas enforced server-side. The Node runner stores its ledger in `server/local-tutor.sqlite` by default. Set `TUTOR_MOCK_DB` to use another SQLite file. Quota records, outline claims, and cached offsets survive a restart that reopens the same file.
 
-The deployment bundle can be previewed with Wrangler's dry run. A remote preview deployment requires separate owner authorization. The configuration serves the same static assets with the Tutor disabled by default.
+Set `TUTOR_MOCK_SCENARIO` before starting the local runner to simulate `400`, `401`, `402`, `403`, `429`, `500`, `503`, `timeout`, `unknown_usage`, `truncated`, `cross_course`, `bad_source`, `bad_quote`, or `refusal`. The mock adapter and fixture share a runtime-generated authorization value only in memory. The tests exercise correct, missing, and incorrect authorization.
 
-```powershell
-npm.cmd run build
-npx.cmd --no-install wrangler deploy --dry-run --outdir (Join-Path ([System.IO.Path]::GetTempPath()) 'lectureshelf-preview')
-# Run only after remote preview authorization.
-npx.cmd --no-install wrangler deploy --name lectureshelf-preview
-```
+## Live access prerequisites
 
-`ILMU_PRODUCT_API_KEY` is reserved as a server-only Worker Secret for a future authorized live path. The adapter creates a temporary authorization value on the first mock request and shares it only in memory with the in-process fixture. The fixture uses the non-streaming ILMU Chat Completions contract with `ilmu-glm-5.3-flash` and returns `401` when authorization is missing or wrong. Contest billing, provider authorization, and evaluator-period access require separate evidence. `TUTOR_MOCK_INVITE` and `TUTOR_MOCK_SCENARIO` are server-side local fixture settings. The SQLite ledger retains bounded request fingerprints, status, timestamps, and charged token counts.
+The approved live product model is `ilmu-glm-5.3-flash` through Worker-to-ILMU non-streaming Chat Completions at `https://api.ilmu.ai/v1/chat/completions`. Before enabling a live adapter, the owner must authorize the call, provision a dedicated server-only Worker Secret named `ILMU_PRODUCT_API_KEY`, confirm contest quota and billing eligibility, and manually confirm provider and evaluator access for the review period. Verify that the live path retains admission, consent, atomic quota, source validation, and the local fallback. The checked-in adapter runs in process and the checked-in Worker disables Tutor by default. Public release, learner trials, and contest submission require separate owner confirmation.
+
+External evidence is reserved for a separately authorized opt-in action. Its input is a public query entered explicitly by the user and an external-search consent record. Course context, private excerpts, and course references stay out of that request. Any future results use URL-labeled external evidence alongside separately identified course citations. The current application has no search transport or external-search route.

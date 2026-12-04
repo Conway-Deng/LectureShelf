@@ -8,10 +8,11 @@ export const MAX_QUESTION = 400;
 export const MAX_BODY_BYTES = 8192;
 export const REQUEST_WINDOW_MS = 10 * 60_000;
 
-const operations = ['course_outline', 'tutor_answer'];
+const operations = ['course_outline', 'lesson_summary', 'worked_example', 'tutor_answer'];
 const reasons = ['provider_unavailable', 'invalid_response', 'unknown_usage',
-  'quota', 'request_in_progress', 'request_used', 'request_conflict'];
+  'quota', 'request_in_progress', 'request_used', 'request_conflict', 'outline_used'];
 const sourceId = /^s(?:[1-4]|_[a-f0-9]{64})$/u;
+const digestId = /^[a-f0-9]{64}$/u;
 const scopedId = /^[a-zA-Z0-9_-]{1,80}$/u;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 
@@ -29,10 +30,13 @@ export function parseTutorRequest(value) {
   const operation = value?.operation;
   const keys = ['schema', 'requestId', 'issuedAt', 'operation', 'courseId', 'language', 'sources', 'consent'];
   if (operation === 'tutor_answer') keys.push('question');
+  if (operation === 'course_outline') keys.push('materialRevision');
   if (!fields(value, keys) || !operations.includes(operation) || value.schema !== TUTOR_SCHEMA
       || typeof value.requestId !== 'string' || !uuid.test(value.requestId)
       || !Number.isSafeInteger(value.issuedAt) || !TUTOR_LANGUAGES.includes(value.language)
       || typeof value.courseId !== 'string' || !scopedId.test(value.courseId)
+      || (operation === 'course_outline' && (typeof value.materialRevision !== 'string'
+        || !digestId.test(value.materialRevision)))
       || (operation === 'tutor_answer' && !boundedText(value.question, MAX_QUESTION))
       || !Array.isArray(value.sources) || value.sources.length > MAX_SOURCES) return null;
 
@@ -41,7 +45,7 @@ export function parseTutorRequest(value) {
     if (!fields(source, ['id', 'courseId', 'versionHash', 'excerpt'])
         || typeof source.id !== 'string' || !sourceId.test(source.id)
         || source.courseId !== value.courseId || sources.some(({ id }) => id === source.id)
-        || typeof source.versionHash !== 'string' || !/^[a-f0-9]{64}$/u.test(source.versionHash)
+        || typeof source.versionHash !== 'string' || !digestId.test(source.versionHash)
         || !boundedText(source.excerpt, MAX_EXCERPT)) return null;
     const { id, courseId, versionHash, excerpt } = source;
     sources.push({ id, courseId, versionHash, excerpt });
@@ -58,7 +62,19 @@ export function parseTutorRequest(value) {
     consent: { accepted: true, courseId, sourceIds: sources.map(({ id }) => id) },
   };
   if (operation === 'tutor_answer') input.question = value.question;
+  if (operation === 'course_outline') input.materialRevision = value.materialRevision;
   return input;
+}
+
+// Reserved for a separately authorized external-source workflow. The caller must
+// get an explicit public query from the user, outside the course Tutor request.
+/** @typedef {{ query: string, consent: { accepted: true, purpose: 'external_search' } }} ExternalSourceRequest */
+/** @typedef {{ url: string, quote: string }} ExternalSourceEvidence */
+export function parseExternalSourceRequest(value) {
+  if (!fields(value, ['query', 'consent']) || !boundedText(value.query, MAX_QUESTION)
+      || !fields(value.consent, ['accepted', 'purpose']) || value.consent.accepted !== true
+      || value.consent.purpose !== 'external_search') return null;
+  return value;
 }
 
 function validCitations(citations, input) {
@@ -68,8 +84,8 @@ function validCitations(citations, input) {
     if (!fields(citation, ['sourceId', 'quote']) || !boundedText(citation.quote, MAX_EXCERPT)
         || cited.has(citation.sourceId)) return false;
     const source = input.sources.find(({ id, courseId }) => id === citation.sourceId && courseId === input.courseId);
-    if (!source || (input.operation === 'tutor_answer'
-      ? source.excerpt !== citation.quote : !source.excerpt.includes(citation.quote))) return false;
+    if (!source || (input.operation === 'course_outline'
+      ? !source.excerpt.includes(citation.quote) : source.excerpt !== citation.quote)) return false;
     cited.add(citation.sourceId);
   }
   return true;
@@ -188,7 +204,8 @@ export function parseTutorResult(value, input) {
     // A synthetic passage can be relevant without answering the question.
     return value.status === 'incomplete' && fields(content, ['text', 'citations']) && boundedText(content.text, 800)
       && validCitations(content.citations, input) && content.citations.length === 1
-      && tutorEvidenceQuote(content.citations[0].quote, input.question, input.language)
+      && (input.operation !== 'tutor_answer'
+        || tutorEvidenceQuote(content.citations[0].quote, input.question, input.language))
       && content.text === tutorEvidenceAnswer(input.language, content.citations[0].quote) ? value : null;
   }
   const valid = Array.isArray(content) && content.length > 0 && content.length <= MAX_SOURCES
