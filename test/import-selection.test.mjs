@@ -203,6 +203,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
     let candidateButtons;
     return {
       hidden: true,
+      value: '',
       handlers: {},
       children: [],
       dataset: {},
@@ -780,7 +781,10 @@ test('picker, drop and folder queues read only after confirmation and preserve r
   const confirm = get('import-confirm');
   const cancel = get('import-cancel');
   const retry = get('import-retry');
-  const rows = () => get('pending-files').children[0]?.children.map(({ textContent }) => textContent) ?? [];
+  const rows = () => {
+    const [, preview, details] = get('pending-files').children;
+    return [...(preview?.children ?? []), ...(details?.children[1]?.children ?? [])].map(({ textContent }) => textContent);
+  };
   let reads = 0;
   function file(name, read = async () => bytes) {
     return { name, arrayBuffer() { reads++; return read(); } };
@@ -873,8 +877,9 @@ test('empty workspace previews metadata, names new courses explicitly and restor
   assert.equal(input.disabled, false);
   input.files = [file('Week 1.pdf')];
   input.handlers.change();
-  assert.equal(get('import-name').value, '');
-  assert.equal(get('import-confirm').disabled, true);
+  assert.equal(get('import-name').value, 'Untitled course');
+  assert.equal(get('import-confirm').textContent, 'Confirm and index');
+  assert.match(get('pending-files').children[0].textContent, /1 supported · 0 skipped/);
   folder.files = [file('Linear Algebra - Week 1.md', 'Math cohort/week1/notes.md', true)];
   folder.handlers.change();
   assert.equal(get('import-name').value, 'Math cohort');
@@ -893,6 +898,9 @@ test('empty workspace previews metadata, names new courses explicitly and restor
   const [course] = await listCourses(backend);
   assert.equal(course.name, 'Linear Algebra edited');
   assert.equal(get('study-outline').children.length, 2);
+  assert.equal(get('import-open-course').textContent, 'Continue studying');
+  await get('import-open-course').click();
+  assert.equal(get('study-view').hidden, false);
 
   const reopened = (await openApp(t, backend)).get;
   assert.equal(reopened('app').dataset.view, 'courses');
@@ -918,6 +926,117 @@ test('empty workspace previews metadata, names new courses explicitly and restor
 function courseCard(get, courseId) {
   return get('course-cards').children.find(({ dataset }) => dataset.courseId === courseId);
 }
+
+test('Add materials from My courses starts a fresh destination after a completed import', async (t) => {
+  const backend = await createBackend();
+  const { get } = await openApp(t, backend);
+  const folder = get('folder-input');
+  const name = get('import-name');
+  const confirm = get('import-confirm');
+  let reads = 0;
+  function chooseFolder(path, content) {
+    folder.files = [{
+      name: path.split('/').at(-1), webkitRelativePath: path,
+      async arrayBuffer() { reads++; return bytesOf(content).buffer; },
+    }];
+    folder.handlers.change();
+  }
+
+  get('add-materials').click();
+  chooseFolder('Biology/cells.txt', 'Cells divide.');
+  assert.equal(name.value, 'Biology');
+  assert.equal(reads, 0);
+  await confirm.click();
+  assert.equal(reads, 1);
+
+  get('nav-courses').click();
+  get('add-materials').click();
+  chooseFolder('Chemistry/bonds.txt', 'Chemical bonds hold atoms together.');
+  assert.equal(get('import-course').value, 'new');
+  assert.equal(get('import-name-label').hidden, false);
+  assert.equal(name.disabled, false);
+  assert.equal(name.value, 'Chemistry');
+  assert.equal(reads, 1);
+  await confirm.click();
+  assert.equal(reads, 2);
+
+  const courses = await listCourses(backend);
+  assert.deepEqual(courses.map(({ name }) => name).sort(), ['Biology', 'Chemistry']);
+  for (const { id, name } of courses) {
+    assert.deepEqual((await listCourseEntries(backend, id)).map(({ fileName }) => fileName),
+      [name === 'Biology' ? 'cells.txt' : 'bonds.txt']);
+  }
+});
+
+test('Add materials from a course keeps that destination when the selection changes', async (t) => {
+  const backend = await createBackend();
+  const { courseId: otherId } = await ensureCourse(backend, 'Algebra');
+  const { courseId } = await ensureCourse(backend, 'Chemistry');
+  const { get } = await openApp(t, backend);
+  const card = get('course-cards').children.find(({ dataset }) => dataset.courseId === courseId);
+  await card.children[1].click();
+  assert.equal(get('course-add-materials').hidden, false);
+  get('course-add-materials').click();
+  assert.equal(get('import-view').hidden, false);
+  assert.equal(get('import-course').value, courseId);
+  const input = get('file-input');
+  let reads = 0;
+  input.handlers.click = () => { assert.equal(reads, 0); };
+  get('choose-files').click();
+  const file = (name) => ({ name, async arrayBuffer() { reads++; return bytesOf('Chemical bonds').buffer; } });
+  input.files = [file('discarded.txt')];
+  input.handlers.change();
+  input.files = [file('bonds.txt')];
+  input.handlers.change();
+  assert.equal(get('import-course').value, courseId);
+  assert.equal(get('import-name-label').hidden, true);
+  assert.match(get('pending-files').children[1].children[0].textContent, /bonds\.txt/);
+  assert.equal(reads, 0);
+  await get('import-confirm').click();
+  assert.equal(reads, 1);
+  assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['bonds.txt']);
+  assert.deepEqual(await listCourseEntries(backend, otherId), []);
+});
+
+test('a concurrent name collision preserves the selection and requires an explicit destination', async (t) => {
+  const backend = await createBackend();
+  const { get } = await openApp(t, backend);
+  get('add-materials').click();
+  let reads = 0;
+  let courseId;
+  const folder = get('folder-input');
+  folder.files = [{
+    name: 'notes.txt', webkitRelativePath: 'Biology/notes.txt',
+    async arrayBuffer() {
+      reads++;
+      ({ courseId } = await ensureCourse(backend, 'Biology'));
+      return bytesOf('Cell division').buffer;
+    },
+  }];
+  folder.handlers.change();
+  const confirm = get('import-confirm');
+  assert.equal(get('import-name').value, 'Biology');
+  assert.equal(reads, 0);
+  await confirm.click();
+  assert.equal(reads, 1);
+  assert.equal(get('import-name').value, 'Biology');
+  assert.equal(get('import-course').value, 'new');
+  assert.equal(get('import-conflict').hidden, false);
+  assert.equal(confirm.disabled, true);
+  assert.deepEqual(await listCourseEntries(backend, courseId), []);
+
+  get('import-name').value = ' Biology ';
+  get('import-name').handlers.input();
+  await confirm.click();
+  assert.equal(reads, 1, 'a known name collision must not read from the file');
+  chooseDestination(get, courseId);
+  assert.equal(get('import-conflict').hidden, true);
+  assert.equal(reads, 1);
+  await confirm.click();
+  assert.equal(reads, 2);
+  assert.deepEqual((await listCourses(backend)).map(({ id }) => id), [courseId]);
+  assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['notes.txt']);
+});
 
 test('course cards support rename and confirmed removal while preserving the other course and its pending import', async (t) => {
   const backend = await createBackend();
@@ -1071,7 +1190,8 @@ test('confirmed imports retry failed extraction and keep the original available'
   const backend = await createBackend();
   const { get, downloads } = await openApp(t, backend);
   const original = bytesOf('An eigenvector preserves its direction.');
-  get('file-input').files = [{ name: 'notes.txt', arrayBuffer: async () => original.buffer }];
+  let reads = 0;
+  get('file-input').files = [{ name: 'notes.txt', async arrayBuffer() { reads++; return original.buffer; } }];
   get('file-input').handlers.change();
   chooseDestination(get, null, 'Study notes');
   const gate = Promise.withResolvers();
@@ -1085,13 +1205,21 @@ test('confirmed imports retry failed extraction and keep the original available'
   await started.promise;
   const row = rowFor(get('entry-list'), 'notes.txt');
   assert.equal(row.querySelector('.extract-start').textContent, 'Extracting…');
+  assert.match(get('import-index-status').textContent, /Indexing… 0\/1/);
+  assert.equal(get('import-open-course').textContent, 'Open course');
   gate.resolve();
   await confirming;
   assert.equal(row.querySelector('.extract-start').textContent, 'Retry extraction');
+  assert.match(get('import-index-status').textContent, /Need attention: 1/);
+  assert.match(get('import-index-issues').children[0].textContent, /notes\.txt.*test extraction fault/);
+  assert.equal(Boolean(get('import-index-details').open), false);
   await row.querySelector('.download').click();
   assert.deepEqual(new Uint8Array(await downloads[0].blob.arrayBuffer()), original);
   globalThis.selectionTestExtractDocument = realExtractDocument;
-  await row.querySelector('.extract-start').click();
+  await get('import-retry-index').click();
+  assert.equal(reads, 1);
+  assert.equal(get('import-index-details').hidden, true);
+  assert.equal(get('import-open-course').textContent, 'Continue studying');
   assert.equal(get('study-outline').children.length, 1);
 });
 
@@ -1148,6 +1276,8 @@ test('removing and reimporting queued material indexes the new instance alongsid
   assert.equal(runs[2].instanceId, replacement.instanceId);
   assert.deepEqual(rowsOf(get('entry-list')).map(({ dataset }) => dataset.fileName), ['queued.txt', 'retained.txt']);
   assert.equal(pageItemsOf(rowFor(get('entry-list'), 'queued.txt')).length, 1);
+  assert.match(get('import-index-status').textContent, /Files saved: 1\. Indexed: 1\./);
+  assert.equal(get('import-index-details').hidden, true);
   assert.equal(get('study-outline').children.length, 2);
 });
 

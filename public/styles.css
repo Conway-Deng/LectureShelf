@@ -119,10 +119,17 @@ body {
 .original-lines li { min-height: 1em; padding-inline: 0.35rem; }
 .original-lines [aria-current="location"] { outline: 2px solid var(--accent); }
 #study-practice summary { cursor: pointer; font-weight: 650; }
-input[type="file"] { width: 100%; margin-block-end: 0.75rem; }
+.import-drop {
+  padding: 1.25rem;
+  border: 2px dashed var(--card-border);
+  border-radius: 0.75rem;
+  text-align: center;
+}
+.import-drop p { margin: 0 0 0.75rem; }
+.import-pickers { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
 #import-destination label { display: block; margin-block: 0.5rem; }
 #import-destination label[hidden] { display: none; }
-#import-drop[data-dragging] { outline: 2px dashed var(--accent); outline-offset: -0.4rem; }
+#import-drop[data-dragging] { border-color: var(--accent); }
 .tutor-drawer summary { cursor: pointer; font-weight: 650; }
 .tutor-drawer[open] summary { margin-bottom: 0.85rem; }
 .mock-label { margin-inline-start: 0.6rem; font-size: 0.8rem; color: var(--muted); }
@@ -223,6 +230,7 @@ button:disabled {
 button.secondary { opacity: 0.85; }
 .import-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.6rem;
 }
@@ -233,6 +241,9 @@ input[type="file"] { margin: 0.25rem 0; }
   margin-top: 0.5rem;
   word-break: break-word;
 }
+.pending-files p, .pending-files ul { margin-block: 0.35rem; }
+.pending-files details ul, #import-index-issues { max-height: 12rem; overflow: auto; }
+.pending-files summary { cursor: pointer; }
 .status {
   min-height: 1.2em;
   font-size: 0.9rem;

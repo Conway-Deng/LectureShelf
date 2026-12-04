@@ -48,6 +48,26 @@ test('a new course commits with its first originals and uses a distinct ID even 
   assert.equal((await listCourseEntries(backend, second.courseId)).length, 2);
 });
 
+test('guarded concurrent imports create one course and preserve only the winning originals', async () => {
+  const backend = await createBackend();
+  const originals = [bytes('first original'), bytes('second original')];
+  const results = await Promise.allSettled(originals.map((original, index) => importFiles(
+    backend, null, [{ name: `notes-${index}.txt`, bytes: original }],
+    { newCourseName: index ? '  Chemistry  ' : 'Chemistry', rejectDuplicateCourseName: true },
+  )));
+  const winner = results.findIndex(({ status }) => status === 'fulfilled');
+  assert.notEqual(winner, -1);
+  assert.equal(results[1 - winner].reason?.name, 'DuplicateCourseName');
+  const { courseId } = results[winner].value;
+  const fileName = `notes-${winner}.txt`;
+  assert.deepEqual((await listCourses(backend)).map(({ id, name }) => [id, name]), [[courseId, 'Chemistry']]);
+  assert.deepEqual((await listCourseEntries(backend, courseId)).map((entry) => entry.fileName), [fileName]);
+  assert.deepEqual(await getActiveBytes(backend, courseId, fileName), originals[winner]);
+  const txn = backend.transaction(['blobs', 'versions', 'entries']);
+  for (const store of ['blobs', 'versions', 'entries']) assert.equal((await txn.getAll(store)).length, 1);
+  await txn.done;
+});
+
 test('removal rolls back together and reclaims only the course blobs that lost their last reference', async (t) => {
   const { backend, courseId } = await setup();
   const { courseId: otherId } = await ensureCourse(backend, 'Other course');

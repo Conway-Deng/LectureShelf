@@ -66,22 +66,39 @@
         <ul id="course-cards" class="course-cards"></ul>
       </section>
       <div id="import-view" class="workspace-column" hidden>
-      <section class="import card" id="import-drop" aria-labelledby="import-heading">
-        <h2 id="import-heading" tabindex="-1" data-copy>Import files</h2>
-        <p class="hint" data-copy>Pick or drop PDF, TXT and Markdown files, then confirm to read them.</p>
-        <label><span data-copy>Choose files</span><input id="file-input" type="file" accept=".pdf,.txt,.md,.markdown" multiple></label>
-        <label id="folder-picker" hidden><span data-copy>Choose folder</span><input id="folder-input" type="file" webkitdirectory multiple></label>
+      <section class="import card" aria-labelledby="import-heading">
+        <h2 id="import-heading" tabindex="-1" data-copy>Add materials</h2>
+        <div id="import-drop" class="import-drop">
+          <p><strong data-copy>Drop PDF, TXT or Markdown files here</strong></p>
+          <div class="import-pickers">
+            <button id="choose-files" type="button" class="primary" data-copy>Choose files</button>
+            <button id="folder-picker" type="button" class="secondary" hidden data-copy>Choose folder</button>
+            <input id="file-input" type="file" accept=".pdf,.txt,.md,.markdown" multiple hidden>
+            <input id="folder-input" type="file" webkitdirectory multiple hidden>
+          </div>
+        </div>
         <div id="import-destination" hidden>
+          <h3 data-copy>Review selection</h3>
           <label><span data-copy>Import into</span><select id="import-course"></select></label>
-          <label id="import-name-label" hidden><span data-copy>New course name</span><input id="import-name" type="text" maxlength="255" autocomplete="off"></label>
+          <label id="import-name-label" hidden><span data-copy>New course name</span><input id="import-name" type="text" maxlength="255" autocomplete="off" aria-describedby="import-conflict"></label>
+          <p id="import-conflict" class="hint" role="status" hidden></p>
         </div>
         <div id="pending-files" class="pending-files" hidden></div>
         <div class="import-actions">
-          <button id="import-confirm" type="button" disabled data-copy>Confirm import</button>
+          <button id="import-confirm" type="button" disabled hidden data-copy>Confirm and index</button>
           <button id="import-cancel" type="button" class="secondary" hidden data-copy>Cancel import</button>
           <button id="import-retry" type="button" class="secondary" hidden data-copy>Retry failed files</button>
         </div>
         <p id="import-status" class="status" role="status"></p>
+        <p id="import-index-status" class="status" role="status" hidden></p>
+        <details id="import-index-details" class="pending-files" hidden>
+          <summary data-copy>Indexing details</summary>
+          <ul id="import-index-issues"></ul>
+        </details>
+        <div class="import-actions">
+          <button id="import-open-course" type="button" class="primary" hidden data-copy>Open course</button>
+          <button id="import-retry-index" type="button" class="secondary" hidden data-copy>Retry indexing saved files</button>
+        </div>
       </section>
 
       <section id="candidates" class="candidates card" hidden>
@@ -97,6 +114,7 @@
       </div>
 
       <div id="study-view" class="workspace-column" hidden>
+      <button id="course-add-materials" type="button" class="primary" hidden data-copy>Add materials</button>
       <p id="study-empty" class="card" data-copy>Import and index materials to study with sources.</p>
       <section id="original-reader" class="card original-reader" aria-labelledby="original-heading" hidden>
         <h2 id="original-heading" tabindex="-1"></h2>

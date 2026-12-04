@@ -130,7 +130,13 @@ export async function importFiles(backend, courseId, files, options = {}) {
   const fileStatuses = [];
   try {
     if (creatingCourse) {
-      await txn.put('courses', courseId, { id: courseId, name: options.newCourseName.trim(), createdAt: stamp });
+      const name = options.newCourseName.trim();
+      if (options.rejectDuplicateCourseName && (await txn.getAll('courses')).some((course) => course?.id && course.name === name)) {
+        const error = new Error('A course already uses this name.');
+        error.name = 'DuplicateCourseName';
+        throw error;
+      }
+      await txn.put('courses', courseId, { id: courseId, name, createdAt: stamp });
     } else if (!await txn.get('courses', courseId)) {
       throw new Error(`unknown course: ${courseId}`);
     }

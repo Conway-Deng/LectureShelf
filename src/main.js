@@ -51,6 +51,9 @@ const els = {
   importCourse: $('import-course'),
   importName: $('import-name'),
   importNameLabel: $('import-name-label'),
+  importConflict: $('import-conflict'),
+  chooseFiles: $('choose-files'),
+  chooseFolder: $('folder-picker'),
   fileInput: $('file-input'),
   folderInput: $('folder-input'),
   importDrop: $('import-drop'),
@@ -59,6 +62,12 @@ const els = {
   importCancel: $('import-cancel'),
   importRetry: $('import-retry'),
   importStatus: $('import-status'),
+  importIndexStatus: $('import-index-status'),
+  importOpen: $('import-open-course'),
+  importRetryIndex: $('import-retry-index'),
+  importIndexDetails: $('import-index-details'),
+  importIndexIssues: $('import-index-issues'),
+  courseAddMaterials: $('course-add-materials'),
   candidates: $('candidates'),
   candidateList: $('candidate-list'),
   library: $('library'),
@@ -117,6 +126,8 @@ const state = {
   pending: [],
   importAbort: null,
   importTarget: null,
+  importSuggestion: '',
+  importIndex: null,
   language: 'en',
   selectedConcept: null,
   selectedConceptRevision: null,
@@ -224,12 +235,23 @@ function renderCourseChoices() {
   }
   renderImportCourses();
   renderPending();
+  renderImportIndex();
+  els.courseAddMaterials.hidden = !state.courseId;
   renderCourseCards();
 }
 
 async function refreshCourses() {
   state.courses = await listCourses(state.backend);
   renderCourseChoices();
+}
+
+function openCourse(courseId) {
+  if (!state.courses.some(({ id }) => id === courseId)) return;
+  showView('study');
+  views.study.button.focus();
+  if (state.courseId === courseId) return;
+  els.courseSelect.value = courseId;
+  return onCourseSelectChange();
 }
 
 function renderCourseCards() {
@@ -240,14 +262,7 @@ function renderCourseCards() {
     const card = studyText('li', '');
     card.className = 'card course-card';
     card.dataset.courseId = course.id;
-    const open = workspaceButton(t('Open course'), () => {
-      if (!state.courses.some(({ id }) => id === course.id)) return;
-      showView('study');
-      views.study.button.focus();
-      if (state.courseId === course.id) return;
-      els.courseSelect.value = course.id;
-      return onCourseSelectChange();
-    });
+    const open = workspaceButton(t('Open course'), () => openCourse(course.id));
     const manage = document.createElement('details');
     manage.append(studyText('summary', t('Manage')),
       workspaceButton(t('Rename'), () => onRenameCourse(course.id)),
@@ -280,6 +295,7 @@ async function onRenameCourse(courseId) {
 
 function discardCourseWork(courseId) {
   if ((state.importTarget ?? els.importCourse.value) === courseId) resetImportQueue();
+  else if (state.importIndex?.courseId === courseId) clearImportIndex();
   for (const [key, entry] of state.extractionQueue) {
     if (entry.courseId === courseId) state.extractionQueue.delete(key);
   }
@@ -1029,6 +1045,7 @@ async function drainExtractionQueue() {
     state.extractionQueue.delete(key);
     const row = state.extractionRows.get(entry.fileName);
     if (!entry.force && entry.courseId === state.courseId && sameExtractionVersion(entry, row?.entry) && row?.indexed) {
+      updateImportIndex(entry, 'indexed');
       renderExtractionControls(row.entry, row.li);
       continue;
     }
@@ -1192,6 +1209,7 @@ async function runExtraction(entry) {
   const task = { courseId, fileName, activeHash: hash, instanceId, removed: false };
   state.extractAbort = controller;
   state.extractKey = task;
+  updateImportIndex(entry, 'indexing');
   const visible = () => !task.removed && !els.app.hidden && courseId === state.courseId;
   const currentRow = () => visible() && state.extractionRows.get(fileName);
   if (visible()) {
@@ -1208,6 +1226,7 @@ async function runExtraction(entry) {
   // overwrite it with the generic persisted-state line.
   let settledStatus = null;
   let needsRetry = false;
+  let complete = false;
   try {
     const result = await extractDocument(state.backend, courseId, fileName, hash, {
       signal: controller.signal,
@@ -1217,16 +1236,21 @@ async function runExtraction(entry) {
         if (row && sameExtractionVersion(entry, row.entry)) setEntryStatus(row.li, `${t('Extracting…')} ${number}/${total}`);
       },
     });
+    complete = true;
     if (!visible()) return;
     const count = result.committed;
     settledStatus = `Extraction ${result.record.status}: ${count} new ${result.kind === 'text-line' ? 'line' : 'page'}${count === 1 ? '' : 's'} committed.`;
   } catch (error) {
+    const cancelled = error?.name === 'ExtractionCancelled';
+    if (!task.removed) updateImportIndex(entry, cancelled ? 'cancelled' : 'failed', cancelled ? undefined : error.message);
     if (!visible()) return;
-    if (error && error.name === 'ExtractionCancelled') {
+    if (cancelled) {
       const kept = error.committed ?? 0;
       settledStatus = `Extraction cancelled. ${kept} committed checkpoint${kept === 1 ? '' : 's'} kept; resume continues from the cursor.`;
     } else {
-      showError(`${t('Extraction failed. The original is available to download.')} ${fileName}: ${error.message}`);
+      if (!trackedImportMaterial(entry)) {
+        showError(`${t('Extraction failed. The original is available to download.')} ${fileName}: ${error.message}`);
+      }
       settledStatus = `${t('Extraction failed')}: ${error.message}`;
       needsRetry = true;
     }
@@ -1250,7 +1274,19 @@ async function runExtraction(entry) {
         await refreshStudyHistory(courseId);
       }
     } finally {
-      state.extractAbort = null;
+      const tracked = trackedImportMaterial(entry);
+      try {
+        if (complete && !task.removed && tracked) {
+          const { pages } = await listExtractedPages(state.backend, courseId, fileName, hash);
+          if (tracked === trackedImportMaterial(entry)) {
+            updateImportIndex(entry, pages.some(({ text }) => text.trim()) ? 'indexed' : 'empty');
+          }
+        }
+      } catch (error) {
+        if (tracked === trackedImportMaterial(entry)) updateImportIndex(entry, 'failed', error.message);
+      } finally {
+        state.extractAbort = null;
+      }
     }
   }
 }
@@ -1270,6 +1306,7 @@ async function onRemoveMaterial(entry, li) {
   }
   try {
     await removeMaterial(state.backend, entry.courseId, entry.fileName);
+    updateImportIndex(entry, 'removed');
     if (entry.courseId !== state.courseId) return;
     await refreshLibrary();
     await refreshCandidates();
@@ -1513,26 +1550,59 @@ async function toggleVersions(li, entry, toggle) {
   }
 }
 
-function renderPending() {
-  els.pendingFiles.replaceChildren();
+function hasCourseNameConflict(name) {
+  return state.courses.some((course) => course.name === name);
+}
+
+function renderImportDestination() {
   const busy = Boolean(state.importAbort);
   const ready = state.pending.some(({ status }) => status === 'ready');
-  const hasDestination = els.importCourse.value === NEW_COURSE
-    ? Boolean(els.importName.value?.trim()) : Boolean(els.importCourse.value);
-  els.fileInput.disabled = els.folderInput.disabled = busy;
+  const creating = els.importCourse.value === NEW_COURSE;
+  const name = els.importName.value.trim();
+  const conflict = ready && creating && hasCourseNameConflict(name);
+  const hasDestination = creating ? Boolean(name) && name.length <= 255 && !conflict
+    : state.courses.some(({ id }) => id === els.importCourse.value);
+  els.chooseFiles.disabled = els.chooseFolder.disabled = els.fileInput.disabled = els.folderInput.disabled = busy;
+  els.chooseFiles.className = ready || busy || state.importIndex ? 'secondary' : 'primary';
   els.importDestination.hidden = !ready && !busy;
   els.importCourse.disabled = els.importName.disabled = busy;
-  els.importNameLabel.hidden = els.importCourse.value !== NEW_COURSE;
-  els.pendingFiles.hidden = state.pending.length === 0;
+  els.importNameLabel.hidden = !creating;
+  els.importConflict.hidden = !conflict;
+  els.importConflict.textContent = conflict ? t('This course name already exists. Change the name or select an existing course above.') : '';
+  if (conflict) els.importName.setAttribute('aria-invalid', 'true');
+  else els.importName.removeAttribute('aria-invalid');
+  els.importConfirm.hidden = !ready && !busy;
+  els.importConfirm.textContent = t(busy ? 'Importing…' : 'Confirm and index');
   els.importConfirm.disabled = !hasDestination || busy || !ready;
   els.importCancel.hidden = !busy && !ready;
   els.importRetry.hidden = busy || !state.pending.some(canRetryImport);
+}
+
+function renderPending() {
+  renderImportDestination();
+  const wasOpen = els.pendingFiles.children[2]?.open;
+  els.pendingFiles.replaceChildren();
+  els.pendingFiles.hidden = state.pending.length === 0;
   if (!state.pending.length) return;
-  const list = document.createElement('ul');
-  for (const { label, status, size } of state.pending) {
-    list.append(studyText('li', `${label} · ${fmtBytes(size)} · ${t(importStates[status])}`));
+  const skipped = state.pending.filter(({ status }) => isSkippedImport(status));
+  const preview = state.pending.filter(({ status }) => !isSkippedImport(status) && !canRetryImport({ status })).slice(0, 5);
+  const previewed = new Set(preview);
+  const details = state.pending.filter((item) => !previewed.has(item));
+  const rows = (items) => {
+    const list = document.createElement('ul');
+    for (const { label, status, size } of items) {
+      list.append(studyText('li', `${label} · ${fmtBytes(size)} · ${t(importStates[status])}`));
+    }
+    return list;
+  };
+  els.pendingFiles.append(studyText('p', t('{files} supported · {skipped} skipped')
+    .replace('{files}', state.pending.length - skipped.length).replace('{skipped}', skipped.length)), rows(preview));
+  if (details.length) {
+    const disclosure = document.createElement('details');
+    disclosure.open = Boolean(wasOpen);
+    disclosure.append(studyText('summary', t('More files and issues ({count})').replace('{count}', details.length)), rows(details));
+    els.pendingFiles.append(disclosure);
   }
-  els.pendingFiles.append(list);
 }
 
 const importStates = {
@@ -1541,24 +1611,103 @@ const importStates = {
   imported: 'Imported', reused: 'Original already saved', candidate: 'Candidate version',
 };
 const canRetryImport = ({ status }) => ['readFailed', 'saveFailed', 'cancelled'].includes(status);
+const isSkippedImport = (status) => status === 'skipped' || status === 'limit';
+
+function hasCompletedImport() {
+  return state.pending.some(({ status }) => !isSkippedImport(status))
+    && state.pending.every(({ file }) => !file);
+}
+
+function clearImportIndex() {
+  state.importIndex = null;
+  els.importIndexDetails.open = false;
+  renderImportIndex();
+}
 
 function queueFiles(files) {
   if (!state.backend || state.importAbort || !files?.length) return;
+  const completed = hasCompletedImport();
   clearError();
   setStatus('');
+  clearImportIndex();
   let eligible = 0;
   state.pending = Array.from(files, (file) => {
     const status = !kindForFileName(file.name) ? 'skipped' : ++eligible > MAX_BATCH ? 'limit' : 'ready';
     return { file: status === 'ready' ? file : null, label: file.webkitRelativePath || file.name, size: file.size ?? 0, status };
   });
-  renderImportCourses('');
-  els.importName.value = suggestCourseName(state.pending.filter(({ file }) => file).map(({ file }) => file));
+  const eligibleFiles = state.pending.flatMap(({ file }) => file ? [file] : []);
+  const suggestion = eligibleFiles.length ? suggestCourseName(eligibleFiles) || t('Untitled course') : '';
+  if (completed || !els.importName.value || els.importName.value === state.importSuggestion) els.importName.value = suggestion;
+  state.importSuggestion = suggestion;
+  renderImportCourses(completed ? NEW_COURSE : els.importCourse.value || NEW_COURSE);
   els.fileInput.value = els.folderInput.value = '';
   renderPending();
 }
 
 function setStatus(text) {
   els.importStatus.textContent = text;
+}
+
+const importIndexIssues = {
+  failed: 'Extraction failed',
+  cancelled: 'Extraction cancelled',
+  empty: 'No indexable text found. Download the original to read it.',
+  removed: 'Material is no longer active',
+};
+const canRetryIndex = ({ status }) => status === 'failed' || status === 'cancelled';
+
+function renderImportIndex() {
+  const batch = state.importIndex;
+  els.importOpen.hidden = !batch;
+  els.importIndexStatus.hidden = !batch;
+  els.importIndexDetails.hidden = true;
+  els.importRetryIndex.hidden = true;
+  els.importIndexIssues.replaceChildren();
+  if (!batch) {
+    els.importIndexStatus.textContent = '';
+    return;
+  }
+  const materials = [...batch.materials.values()];
+  const waiting = materials.filter(({ status }) => status === 'queued' || status === 'indexing').length;
+  const indexed = materials.filter(({ status }) => status === 'indexed').length;
+  const issues = materials.filter(({ status }) => Object.hasOwn(importIndexIssues, status));
+  const saved = t('Files saved: {count}.').replace('{count}', batch.saved);
+  const summary = waiting ? t('Indexing… {done}/{total}').replace('{done}', materials.length - waiting).replace('{total}', materials.length)
+    : materials.length ? t('Indexed: {count}.').replace('{count}', indexed) : t('Review candidate versions below.');
+  const attention = issues.length ? t('Need attention: {count}.').replace('{count}', issues.length) : '';
+  els.importOpen.textContent = t(indexed ? 'Continue studying' : 'Open course');
+  els.importIndexStatus.textContent = [saved, summary, attention].filter(Boolean).join(' ');
+  els.importRetryIndex.hidden = !materials.some(canRetryIndex);
+  els.importIndexDetails.hidden = !issues.length;
+  for (const { fileName, status, detail } of issues.slice(0, 20)) {
+    els.importIndexIssues.append(studyText('li', [fileName, t(importIndexIssues[status]), detail].filter(Boolean).join(' · ')));
+  }
+  if (issues.length > 20) els.importIndexIssues.append(studyText('li', t('See Course materials for the remaining files.')));
+}
+
+function trackedImportMaterial(entry) {
+  const batch = state.importIndex;
+  const material = batch?.materials.get(entry.fileName);
+  return batch?.courseId === entry.courseId && material?.status !== 'removed' && sameExtractionVersion(entry, material) ? material : null;
+}
+
+function updateImportIndex(entry, status, detail) {
+  const material = trackedImportMaterial(entry);
+  if (!material) return;
+  Object.assign(material, { status, detail });
+  renderImportIndex();
+}
+
+async function retryImportIndex() {
+  const batch = state.importIndex;
+  if (!batch) return;
+  for (const material of batch.materials.values()) {
+    if (!canRetryIndex(material)) continue;
+    material.status = 'queued';
+    queueExtraction(material, true);
+  }
+  renderImportIndex();
+  await drainExtractionQueue();
 }
 
 async function readImportFile(file, signal) {
@@ -1582,6 +1731,11 @@ async function onConfirmImport() {
   const batch = queue.filter(({ status }) => status === 'ready');
   if (!batch.length || state.importAbort || (target === NEW_COURSE
     ? !newCourseName || newCourseName.length > 255 : !state.courses.some(({ id }) => id === target))) return;
+  if (newCourseName && hasCourseNameConflict(newCourseName)) {
+    renderImportDestination();
+    els.importName.focus();
+    return;
+  }
   clearError();
   invalidateSearch();
   const controller = new AbortController();
@@ -1597,7 +1751,7 @@ async function onConfirmImport() {
       signal.throwIfAborted();
       item.status = 'reading';
       if (state.pending === queue) setStatus(`${t('Reading…')} ${index + 1}/${batch.length}`);
-      redraw();
+      if (index === 0) redraw();
       try {
         const bytes = await readImportFile(item.file, signal);
         if (!bytes.length) throw new Error('Empty file');
@@ -1611,21 +1765,38 @@ async function onConfirmImport() {
     }
     redraw();
     if (files.length) {
-      result = await importFiles(state.backend, target === NEW_COURSE ? null : target, files, { signal, newCourseName });
+      if (queue === state.pending) setStatus(t('Saving files…'));
+      result = await importFiles(state.backend, target === NEW_COURSE ? null : target, files, {
+        signal, newCourseName, rejectDuplicateCourseName: true,
+      });
       for (const [index, item] of prepared.entries()) {
         item.status = result.fileStatuses[index];
         item.file = null;
       }
     }
-    if (state.pending === queue) setStatus(`${t('Import finished')} · ${files.length}/${batch.length}`);
+    if (queue === state.pending) {
+      const unread = batch.length - files.length;
+      setStatus(unread ? t('Files that could not be read: {count}.').replace('{count}', unread) : '');
+    }
   } catch (error) {
     const cancelled = signal.aborted || error.name === 'ImportCancelled';
+    const duplicate = !cancelled && error.name === 'DuplicateCourseName';
     for (const item of batch) {
-      if (item.status !== 'readFailed') item.status = cancelled ? 'cancelled' : 'saveFailed';
+      if (item.status !== 'readFailed') item.status = cancelled ? 'cancelled' : duplicate ? 'ready' : 'saveFailed';
     }
     if (state.pending === queue) {
-      setStatus(t(cancelled ? 'Import cancelled' : 'Save failed'));
-      if (!cancelled) showError(error.message);
+      if (duplicate) {
+        setStatus(t('This course name already exists. Change the name or select an existing course above.'));
+        try {
+          await refreshCourses();
+        } catch (refreshError) {
+          if (state.pending === queue) showError(refreshError.message);
+        }
+        if (state.pending === queue && hasCourseNameConflict(newCourseName)) setStatus('');
+      } else {
+        setStatus(t(cancelled ? 'Import cancelled' : 'Save failed'));
+        if (!cancelled) showError(error.message);
+      }
     }
   } finally {
     state.importAbort = null;
@@ -1636,11 +1807,20 @@ async function onConfirmImport() {
     const { courseId } = result;
     try {
       if (newCourseName) await refreshCourses();
-      if (!state.courses.some(({ id }) => id === courseId)) return;
-      for (const { fileName, hash, activeHash, instanceId } of [...result.imported, ...result.reused]) {
-        if (hash === activeHash) queueExtraction({ courseId, fileName, activeHash, instanceId });
+      if (els.app.hidden || !state.courses.some(({ id }) => id === courseId)) return;
+      const current = queue === state.pending;
+      if (current && state.importIndex?.courseId !== courseId) {
+        state.importIndex = { courseId, saved: 0, materials: new Map() };
       }
-      if (queue === state.pending) {
+      for (const { fileName, hash, activeHash, instanceId } of [...result.imported, ...result.reused]) {
+        if (hash !== activeHash) continue;
+        const entry = { courseId, fileName, activeHash, instanceId };
+        if (current) state.importIndex.materials.set(fileName, { ...entry, status: 'queued' });
+        queueExtraction(entry);
+      }
+      if (current) {
+        state.importIndex.saved += result.count;
+        renderImportIndex();
         state.courseId = courseId;
         els.courseSelect.value = courseId;
         renderImportCourses(courseId);
@@ -1668,6 +1848,9 @@ function onCancelImport() {
 function resetImportQueue() {
   state.importAbort?.abort();
   state.pending = [];
+  state.importSuggestion = '';
+  els.importName.value = '';
+  clearImportIndex();
   renderImportCourses('');
   setStatus('');
   renderPending();
@@ -1716,7 +1899,11 @@ async function onCandidateDecision({ courseId, fileName, hash }, activate) {
   clearError();
   try {
     const updated = await applyCandidate(state.backend, courseId, fileName, hash, { keepCurrent: !activate });
-    if (activate) queueExtraction(updated);
+    if (activate) {
+      const previous = state.importIndex?.materials.get(fileName);
+      if (previous?.courseId === courseId && !sameExtractionVersion(updated, previous)) updateImportIndex(previous, 'removed');
+      queueExtraction(updated);
+    }
     if (courseId !== state.courseId) {
       if (activate) await drainExtractionQueue();
       return;
@@ -1795,10 +1982,19 @@ showView('courses');
 for (const [view, { button }] of Object.entries(views)) {
   button.addEventListener('click', () => showView(view));
 }
-$('add-materials').addEventListener('click', () => {
+function openImport(courseId) {
+  if (!state.importAbort) {
+    if (!state.pending.length || hasCompletedImport()) resetImportQueue();
+    if (courseId) {
+      renderImportCourses(courseId);
+      renderImportDestination();
+    }
+  }
   showView('import');
   $('import-heading').focus();
-});
+}
+$('add-materials').addEventListener('click', () => openImport());
+els.courseAddMaterials.addEventListener('click', () => openImport(state.courseId));
 els.courseSelect.addEventListener('change', onCourseSelectChange);
 els.searchForm.addEventListener('submit', onSearchSubmit);
 els.searchQuery.addEventListener('input', () => invalidateSearch());
@@ -1806,7 +2002,9 @@ els.searchVersion.addEventListener('change', () => invalidateSearch());
 els.searchMode.addEventListener('change', () => invalidateSearch());
 els.fileInput.addEventListener('change', () => queueFiles(els.fileInput.files));
 els.folderInput.addEventListener('change', () => queueFiles(els.folderInput.files));
-$('folder-picker').hidden = !('webkitdirectory' in els.folderInput);
+els.chooseFiles.addEventListener('click', () => els.fileInput.click());
+els.chooseFolder.addEventListener('click', () => els.folderInput.click());
+els.chooseFolder.hidden = !('webkitdirectory' in els.folderInput);
 els.importDrop.addEventListener('dragover', (event) => {
   if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return;
   event.preventDefault();
@@ -1819,9 +2017,11 @@ els.importDrop.addEventListener('drop', (event) => {
   queueFiles(event.dataTransfer?.files);
 });
 els.importConfirm.addEventListener('click', onConfirmImport);
-els.importCourse.addEventListener('change', renderPending);
-els.importName.addEventListener('input', renderPending);
+els.importCourse.addEventListener('change', renderImportDestination);
+els.importName.addEventListener('input', renderImportDestination);
 els.importCancel.addEventListener('click', onCancelImport);
+els.importOpen.addEventListener('click', () => state.importIndex && openCourse(state.importIndex.courseId));
+els.importRetryIndex.addEventListener('click', retryImportIndex);
 els.importRetry.addEventListener('click', () => {
   if (state.importAbort) return;
   for (const item of state.pending) if (canRetryImport(item)) item.status = 'ready';
