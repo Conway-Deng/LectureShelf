@@ -171,7 +171,15 @@ function locationText(ref) {
   return `${t(unit[0].toUpperCase() + unit.slice(1))} ${ref.number}`;
 }
 
-const textRangeLabel = (kind) => kind === 'docx-paragraph' ? 'Paragraphs' : 'Lines';
+const emptyExtractionLabel = (fileName) => kindForFileName(fileName) === 'pptx-slide'
+  ? 'No indexable slide text. Image-only slides have no indexed text. Download the original to view the slides.'
+  : 'No indexable text found. Download the original to read it.';
+
+function textRangeLabel(kind) {
+  if (kind === 'docx-paragraph') return 'Paragraphs';
+  if (kind === 'pptx-slide') return 'Slides';
+  return 'Lines';
+}
 
 function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
@@ -1127,7 +1135,7 @@ async function renderExtractionState(entry, li) {
     const done = record.status === 'complete';
     statusParts.push(`${done ? 'complete' : 'in progress'} \u00b7 ${count ?? '?'} ${label}${count === 1 ? '' : 's'} committed \u00b7 ${hash.slice(0, 12)}`);
     if (!start.disabled && !done) start.textContent = t('Resume extraction');
-    if (row?.emptyExtraction) statusParts.push(t('No indexable text found. Download the original to read it.'));
+    if (row?.emptyExtraction) statusParts.push(t(emptyExtractionLabel(entry.fileName)));
   } else if (!sameExtractionVersion(entry, runningExtractionFor(entry))) {
     statusParts.push('not extracted yet \u00b7 ' + hash.slice(0, 12));
   }
@@ -1199,8 +1207,10 @@ async function refreshExtractionList(entry, li) {
     if (request !== state.libraryRequest || entry.courseId !== state.courseId) return;
     // Only committed checkpoints are listed; uncommitted pages from an
     // in-flight or cancelled run are never citable here.
-    if (extracted.pages.length > 0) {
-      groups.push({ hash, active: hash === entry.activeHash, ...extracted });
+    const pages = extracted.record?.kind === 'pptx-slide'
+      ? extracted.pages.filter(({ text }) => text.trim()) : extracted.pages;
+    if (pages.length > 0) {
+      groups.push({ hash, active: hash === entry.activeHash, pages });
     }
   }
   renderCommittedPages(entry, li, groups);
@@ -1409,11 +1419,13 @@ async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurre
     }
     if (kind === 'pdf-page') {
       await openPdfOriginal({ courseId, fileName, hash, getBytes, active, signal, resolved, updateContext });
-    } else if (kind === 'docx-paragraph') {
+    } else if (kind === 'docx-paragraph' || kind === 'pptx-slide') {
       const { record, pages } = await listExtractedPages(state.backend, courseId, fileName, hash);
       if (!active()) return;
-      if (record && record.pageCount !== pages.length) throw new Error('Word paragraph references are incomplete.');
-      await openTextOriginal(pages.map(({ text }) => text), ref?.number ?? 1, active, updateContext, kind);
+      if (record && record.pageCount !== pages.length) throw new Error(t('The indexed locations are incomplete.'));
+      const locations = pages.map(({ text }) => text);
+      if (kind === 'pptx-slide') await openSlideOriginal(locations, ref?.number ?? 1, active, updateContext, record);
+      else await openTextOriginal(locations, ref?.number ?? 1, active, updateContext, kind);
     } else {
       const bytes = await getBytes();
       if (active()) await openTextOriginal(splitTextLines(bytes), ref?.number ?? 1, active, updateContext);
@@ -1477,6 +1489,24 @@ async function openPdfOriginal({ courseId, fileName, hash, getBytes, active, sig
   });
 }
 
+function openSlideOriginal(locations, selected, active, updateContext, record) {
+  const note = t('Download the original to view diagrams and layout.');
+  if (!locations.length) {
+    els.readerStatus.textContent = t(record ? 'This presentation has no slides.' : 'Extract and index this PowerPoint to preview slide text.');
+    return;
+  }
+  return readerNavigation('slide', selected, locations.length, 1, active, (number) => {
+    const contextReady = updateContext(number, number);
+    const text = locations[number - 1];
+    const preview = studyText(text ? 'pre' : 'p', text || t('No indexable text on this slide.'));
+    preview.className = 'original-slide';
+    els.readerStatus.textContent = `${locationText({ kind: 'pptx-slide', number })} / ${locations.length} · ${note}`;
+    els.readerContent.replaceChildren();
+    els.readerContent.append(preview);
+    return contextReady;
+  });
+}
+
 function openTextOriginal(locations, selected, active, updateContext, kind = 'text-line') {
   if (!locations.length) {
     els.readerStatus.textContent = t(kind === 'docx-paragraph'
@@ -1515,7 +1545,10 @@ function download(bytes, fileName, hash) {
   const a = document.createElement('a');
   a.href = url;
   if (!hash) a.download = fileName;
-  else if (kindForFileName(fileName) === 'docx-paragraph') a.download = `${fileName.slice(0, -5)}.${hash.slice(0, 12)}.docx`;
+  else if (/\.(?:docx|pptx|lean)$/i.test(fileName)) {
+    const extension = fileName.slice(-5);
+    a.download = `${fileName.slice(0, -5)}.${hash.slice(0, 12)}${extension.toLowerCase()}`;
+  }
   else a.download = `${fileName}.${hash.slice(0, 12)}.bin`;
   document.body.append(a);
   a.click();
@@ -1673,7 +1706,6 @@ function setStatus(text) {
 const importIndexIssues = {
   failed: 'Extraction failed',
   cancelled: 'Extraction cancelled',
-  empty: 'No indexable text found. Download the original to read it.',
   removed: 'Material is no longer active',
 };
 const canRetryIndex = ({ status }) => status === 'failed' || status === 'cancelled';
@@ -1693,7 +1725,7 @@ function renderImportIndex() {
   const materials = [...batch.materials.values()];
   const waiting = materials.filter(({ status }) => status === 'queued' || status === 'indexing').length;
   const indexed = materials.filter(({ status }) => status === 'indexed').length;
-  const issues = materials.filter(({ status }) => Object.hasOwn(importIndexIssues, status));
+  const issues = materials.filter(({ status }) => status === 'empty' || Object.hasOwn(importIndexIssues, status));
   const saved = t('Files saved: {count}.').replace('{count}', batch.saved);
   const summary = waiting ? t('Indexing… {done}/{total}').replace('{done}', materials.length - waiting).replace('{total}', materials.length)
     : materials.length ? t('Indexed: {count}.').replace('{count}', indexed) : '';
@@ -1703,7 +1735,8 @@ function renderImportIndex() {
   els.importRetryIndex.hidden = !materials.some(canRetryIndex);
   els.importIndexDetails.hidden = !issues.length;
   for (const { fileName, status, detail } of issues.slice(0, 20)) {
-    els.importIndexIssues.append(studyText('li', [fileName, t(importIndexIssues[status]), detail].filter(Boolean).join(' · ')));
+    const label = status === 'empty' ? emptyExtractionLabel(fileName) : importIndexIssues[status];
+    els.importIndexIssues.append(studyText('li', [fileName, t(label), detail].filter(Boolean).join(' · ')));
   }
   if (issues.length > 20) els.importIndexIssues.append(studyText('li', t('See Course materials for the remaining files.')));
 }

@@ -10,6 +10,7 @@ import * as extractApi from '../src/shelf-extract.mjs';
 import { tutorEvidenceAnswer, tutorResult } from '../src/shelf-tutor-contract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
 import { syntheticDocx, wordCode, wordXml } from './fixtures/synthetic-docx.mjs';
+import { imageSlide, leanSource, logicSlide, slideRelationship, slideShape, slideXml, syntheticPptx } from './fixtures/synthetic-pptx.mjs';
 
 const enc = new TextEncoder();
 
@@ -937,6 +938,82 @@ test('Word imports through picker, drop and folder after consent, then opens and
   await get('original-controls').children[0].click();
   assert.equal(downloads.at(-1).name, `picker.${oldHash.slice(0, 12)}.docx`);
   assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), original);
+});
+
+test('mixed Office and Lean imports restore literal search and open the cited PowerPoint version', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Synthetic reasoning lectures');
+  const first = await openApp(t, backend);
+  const { get } = first;
+  const original = syntheticPptx();
+  const imageOnly = syntheticPptx({ ids: ['image'], relationships: [slideRelationship('image', 'slides/slide2.xml')],
+    parts: [['ppt/slides/slide2.xml', imageSlide]] });
+  const reads = [];
+  const file = (name, data = original) => ({ name, size: data.length, async arrayBuffer() { reads.push(name); return data.buffer; } });
+  const markup = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
+  for (const extension of ['pptx', 'lean']) assert.match(markup, new RegExp(`id="file-input"[^>]+accept="[^"]*\\.${extension}[,"]`));
+  assert.match(markup, /Legacy DOC and PPT files are unsupported/);
+  async function consent() {
+    chooseDestination(get, courseId);
+    await get('import-confirm').click();
+  }
+
+  get('file-input').files = [file('lecture.pptx'), file('Lab.docx', syntheticDocx())];
+  get('file-input').handlers.change();
+  assert.deepEqual(reads, []);
+  await consent();
+  get('import-drop').handlers.drop({ preventDefault() {}, dataTransfer: {
+    files: [file('invalid.PPTX', bytesOf('bad archive')), file('diagram.pptx', imageOnly), file('legacy.ppt'), file('legacy.doc')],
+  } });
+  assert.deepEqual(reads, ['lecture.pptx', 'Lab.docx']);
+  assert.match(get('pending-files').children[0].textContent, /2 supported · 2 skipped/);
+  await consent();
+  assert.deepEqual(reads, ['lecture.pptx', 'Lab.docx', 'invalid.PPTX', 'diagram.pptx']);
+  const issues = get('import-index-issues').children.map(({ textContent }) => textContent);
+  assert.ok(issues.some((text) => /invalid\.PPTX.*corrupt Office archive/.test(text)));
+  assert.ok(issues.some((text) => /diagram\.pptx.*Image-only slides/.test(text)));
+  assert.deepEqual(pageItemsOf(rowFor(get('entry-list'), 'diagram.pptx')), []);
+
+  get('folder-input').files = [file('deck.pptx'), file('source.lean', bytesOf(leanSource))]
+    .map((item) => ({ ...item, webkitRelativePath: `Reasoning/week 1/${item.name}` }));
+  get('folder-input').handlers.change();
+  assert.equal(reads.length, 4);
+  await consent();
+  assert.deepEqual(reads.slice(4), ['deck.pptx', 'source.lean']);
+
+  const saved = await listCourseEntries(backend, courseId);
+  const oldHash = saved.find(({ fileName }) => fileName === 'lecture.pptx').activeHash;
+  const replacement = syntheticPptx({ ids: ['first'], relationships: [slideRelationship('first', 'slides/slide1.xml')],
+    parts: [['ppt/slides/slide1.xml', slideXml(slideShape('<d:p><d:r><d:t>Changed lecture</d:t></d:r></d:p>'))]] });
+  const { candidates: [candidate] } = await importFiles(backend, courseId, [{ name: 'lecture.pptx', bytes: replacement }]);
+  await applyCandidate(backend, courseId, 'lecture.pptx', candidate.hash);
+  await extractApi.extractDocument(backend, courseId, 'lecture.pptx', candidate.hash);
+
+  const second = await openApp(t, backend);
+  const reopened = second.get;
+  const query = async (text) => {
+    reopened('search-mode').value = 'literal';
+    reopened('search-query').value = text;
+    await reopened('search-form').handlers.submit({ preventDefault() {} });
+    return reopened('search-results').children.map((result) => result.children[0].textContent);
+  };
+  assert.deepEqual((await query('∀')).map((hit) => hit.split(' · ').slice(0, 2)).sort(),
+    [['Lab.docx', 'Paragraph 2'], ['deck.pptx', 'Slide 3']]);
+  assert.match((await query('quantifierIdentity'))[0], /^source\.lean · Line 1/);
+  const row = rowFor(reopened('entry-list'), 'lecture.pptx');
+  const oldSlides = pageItemsOf(row).filter(({ dataset }) => dataset.hash === oldHash);
+  assert.deepEqual(oldSlides.map(({ dataset }) => dataset.number), ['3', '4']);
+  await openButtonsOf(row)[pageItemsOf(row).indexOf(oldSlides[0])].click();
+  assert.equal(refDetailsOf(row).at(-1).dataset.hash, oldHash);
+  assert.match(reopened('original-status').textContent, /^Slide 3 \/ 4.*diagrams and layout/);
+  assert.equal(reopened('original-content').children[0].textContent, logicSlide);
+  const controls = reopened('original-controls').children;
+  await controls.find(({ textContent }) => textContent === 'Previous slide').click();
+  assert.match(reopened('original-status').textContent, /^Slide 2 \/ 4/);
+  assert.match(reopened('original-content').children[0].textContent, /No indexable text/);
+  await controls[0].click();
+  assert.equal(second.downloads.at(-1).name, `lecture.${oldHash.slice(0, 12)}.pptx`);
+  assert.deepEqual(new Uint8Array(await second.downloads.at(-1).blob.arrayBuffer()), original);
 });
 
 test('empty workspace previews metadata, names new courses explicitly and restores the next action', async (t) => {

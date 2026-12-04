@@ -40,6 +40,7 @@ import {
   shortHash,
 } from './shelf-core.mjs';
 import { extractDocxParagraphs } from './shelf-docx.mjs';
+import { extractPptxSlides } from './shelf-pptx.mjs';
 
 export const PDFJS_VERSION = '6.5.438';
 export const PDFJS_ROOT = `/vendor/pdfjs-dist@${PDFJS_VERSION}`;
@@ -74,14 +75,16 @@ export function sourceRefFor(courseId, fileName, hash, kind, number, text) {
 export function kindForFileName(fileName) {
   const name = String(fileName ?? '').toLowerCase();
   if (name.endsWith('.pdf')) return 'pdf-page';
-  if (name.endsWith('.txt') || name.endsWith('.md') || name.endsWith('.markdown')) return 'text-line';
+  if (/\.(?:txt|md|markdown|lean)$/.test(name)) return 'text-line';
   if (name.endsWith('.docx')) return 'docx-paragraph';
+  if (name.endsWith('.pptx')) return 'pptx-slide';
   return null;
 }
 
 export function sourceUnit(kind) {
   if (kind === 'pdf-page') return 'page';
   if (kind === 'docx-paragraph') return 'paragraph';
+  if (kind === 'pptx-slide') return 'slide';
   return 'line';
 }
 
@@ -228,7 +231,7 @@ export async function readCommittedPages(txn, courseId, fileName, hash) {
 
 // A stored ref resolves its immutable hash and exact location kind.
 export async function resolveSourceRef(backend, ref) {
-  if (!ref || !['pdf-page', 'text-line', 'docx-paragraph'].includes(ref.kind)) {
+  if (!ref || !['pdf-page', 'text-line', 'docx-paragraph', 'pptx-slide'].includes(ref.kind)) {
     throw new TypeError('invalid source ref kind');
   }
   if (typeof ref.number !== 'number' || !Number.isInteger(ref.number) || ref.number < 1) {
@@ -236,7 +239,7 @@ export async function resolveSourceRef(backend, ref) {
   }
   const { pages } = await listExtractedPages(backend, ref.courseId, ref.fileName, ref.hash);
   const page = pages.find((p) => p.ref.number === ref.number && p.ref.kind === ref.kind);
-  if (!page) return null;
+  if (!page || (ref.kind === 'pptx-slide' && !page.text.trim())) return null;
   return { ref: page.ref, text: page.text, key: page.key };
 }
 
@@ -284,16 +287,17 @@ async function readVersionInstance(backend, courseId, fileName, hash, instanceId
   }
 }
 
-// Text and Word locations commit in one transaction after parsing.
+// Text and Office locations commit in one transaction after parsing.
 async function extractText(backend, courseId, fileName, hash, kind, { signal, instanceId }) {
   let txn;
   const key = extractionKeyFor(courseId, fileName, hash);
   try {
     if (signal?.aborted) throw cancellationError();
     const original = await readVersionBytes(backend, courseId, fileName, hash, instanceId);
-    const locations = kind === 'docx-paragraph'
-      ? await extractDocxParagraphs(original, { signal })
-      : splitTextLines(original).map((text) => ({ text }));
+    let locations;
+    if (kind === 'docx-paragraph') locations = await extractDocxParagraphs(original, { signal });
+    else if (kind === 'pptx-slide') locations = await extractPptxSlides(original, { signal });
+    else locations = splitTextLines(original).map((text) => ({ text }));
     if (signal?.aborted) throw cancellationError();
     txn = backend.transaction(['versions', 'extractions', 'pages'], { signal });
     await requireVersionInstance(txn, versionKeyFor(courseId, fileName, hash), instanceId);

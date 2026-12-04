@@ -149,6 +149,7 @@ body {
 }
 .original-lines li { min-height: 1em; padding-inline: 0.35rem; }
 .original-lines [aria-current="location"] { outline: 2px solid var(--accent); }
+.original-slide { white-space: pre-wrap; overflow-wrap: anywhere; }
 #study-practice summary { cursor: pointer; font-weight: 650; }
 .import-drop {
   padding: 1.25rem;

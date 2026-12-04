@@ -9,6 +9,7 @@ const encoder = new TextEncoder();
 
 function headingFor({ ref, text, headingLevel }) {
   if (ref.kind === 'docx-paragraph') return headingLevel ? text.trim() : null;
+  if (ref.kind === 'pptx-slide') return null;
   const [firstLine, nextLine] = text.trim().split('\n', 2);
   const markdown = firstLine.match(/^#{1,6}\s+(.+?)(?:\s+#+)?$/u);
   if (markdown) return markdown[1];
@@ -40,7 +41,7 @@ function studyPathFromDocs(docs) {
     }
     const { steps } = files.get(ref.fileName);
     const heading = headingFor(doc);
-    if (ref.kind === 'pdf-page' || heading || !section) {
+    if (ref.kind === 'pdf-page' || ref.kind === 'pptx-slide' || heading || !section) {
       section = { title: heading, ref, from: ref.number, to: ref.number };
       steps.push(section);
     } else {
@@ -92,9 +93,10 @@ async function chaptersFromPath(path, passagesByFile) {
     let chapter;
     for (const step of steps) {
       const first = passages.get(step.from);
-      const isChapterHeading = first.ref.kind === 'docx-paragraph' ? first.headingLevel === 1
-        : first.ref.kind === 'pdf-page' ? /^(chapter|week)\s+\d+\b/i.test(headingFor(first) ?? '')
-          : /^#\s+\S/u.test(first.text.trimStart());
+      const { kind } = first.ref;
+      const isChapterHeading = (kind === 'docx-paragraph' && first.headingLevel === 1)
+        || (kind === 'pdf-page' && /^(chapter|week)\s+\d+\b/i.test(headingFor(first) ?? ''))
+        || (kind === 'text-line' && /^#\s+\S/u.test(first.text.trimStart()));
       if (!chapter || isChapterHeading) {
         chapter = { id: refId(first.ref), title: isChapterHeading ? step.title : fileName, concepts: [] };
         chapters.push(chapter);

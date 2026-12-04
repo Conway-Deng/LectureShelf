@@ -25,7 +25,9 @@ import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
 import { openOoxml } from '../src/shelf-ooxml.mjs';
 import { search } from '../src/shelf-search.mjs';
 import { buildCourseMap } from '../src/shelf-study.mjs';
+import { previewTutor } from '../src/shelf-tutor.mjs';
 import { syntheticDocx, wordCode, wordXml, zipParts } from './fixtures/synthetic-docx.mjs';
+import { imageSlide, leanSource, logicSlide, slideRelationship, slideShape, slideXml, syntheticPptx } from './fixtures/synthetic-pptx.mjs';
 
 const root = fs.realpathSync('.');
 const enc = new TextEncoder();
@@ -208,13 +210,85 @@ const EXPECTED_PDF_PAGES = [
   'Third page summary\nStable anchor gamma',
 ];
 
-test('kind detection supports PDF pages, text lines and Word paragraphs', () => {
+test('kind detection supports PDF, modern Office and plain text only', () => {
   assert.equal(kindForFileName('a.PDF'), 'pdf-page');
   assert.equal(kindForFileName('notes.pdf'), 'pdf-page');
   assert.equal(kindForFileName('notes.txt'), 'text-line');
   assert.equal(kindForFileName('notes.MD'), 'text-line');
   assert.equal(kindForFileName('notes.DOCX'), 'docx-paragraph');
+  assert.equal(kindForFileName('notes.PPTX'), 'pptx-slide');
+  assert.equal(kindForFileName('notes.LEAN'), 'text-line');
   assert.equal(kindForFileName('notes.doc'), null);
+  assert.equal(kindForFileName('notes.ppt'), null);
+});
+
+test('PowerPoint follows presentation order, keeps empty slide ordinals and indexes Lean source literally', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network request'); });
+  const { backend, courseId } = await setupCourse();
+  const original = syntheticPptx();
+  const files = [
+    { name: 'Deduction lab.docx', bytes: syntheticDocx() },
+    { name: 'Deduction slides.pptx', bytes: original },
+    { name: 'Deduction.lean', bytes: bytes(leanSource) },
+  ];
+  const { imported } = await importFiles(backend, courseId, files);
+  for (const { fileName, hash } of imported) await extractDocument(backend, courseId, fileName, hash);
+  const { fileName, hash } = imported.find(({ fileName }) => fileName.endsWith('.pptx'));
+  const { record, pages } = await listExtractedPages(backend, courseId, fileName, hash);
+  assert.equal(record.pageCount, 4);
+  assert.deepEqual(pages.map(({ number, text }) => [number, text]), [[1, ''], [2, ''], [3, logicSlide], [4, 'Inference summary']]);
+  for (const page of pages.slice(0, 2)) assert.equal(await resolveSourceRef(backend, page.ref), null);
+  assert.equal((await resolveSourceRef(backend, pages[2].ref)).text, logicSlide);
+  assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), original);
+  assert.deepEqual((await search(backend, courseId, '∀')).map(({ ref }) => [ref.kind, ref.number]).sort(),
+    [['docx-paragraph', 2], ['pptx-slide', 3]]);
+  const [lean] = await search(backend, courseId, 'quantifierIdentity');
+  const { pages: lines } = await listExtractedPages(backend, courseId, lean.ref.fileName, lean.ref.hash);
+  assert.equal(lean.ref.kind, 'text-line');
+  assert.equal(lean.ref.number, 1);
+  assert.equal(lines.map(({ text }) => text).join('\n') + '\n', leanSource);
+  const chapter = (await buildCourseMap(backend, courseId)).chapters.find(({ title }) => title === fileName);
+  assert.deepEqual(chapter.concepts.map(({ title, ref }) => [title, ref.number]), [['Slide 3', 3], ['Slide 4', 4]]);
+  const selection = { type: 'page', courseId, fileName, hash, from: 3, to: 3 };
+  const preview = await previewTutor(backend, courseId, 'tutor_answer', 'What is quantifier inference?', { selection });
+  assert.deepEqual([...preview.refs.values()], [pages[2].ref]);
+  assert.match(preview.sources[0].excerpt, /∀ x, P x → P x/u);
+  const blankPreview = await previewTutor(backend, courseId, 'tutor_answer', 'What is quantifier inference?',
+    { selection: { ...selection, from: 2, to: 2 }, selectedRef: pages[1].ref });
+  assert.deepEqual(blankPreview.sources, []);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('unsafe PowerPoint relationships and damaged selected parts leave no partial index', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network request'); });
+  const { backend, courseId } = await setupCourse();
+  const ids = ['first', 'second'];
+  const first = slideRelationship('first', 'slides/slide1.xml');
+  const second = slideRelationship('second', 'slides/slide2.xml');
+  const relationshipError = /PowerPoint slide relationship/;
+  const cases = [
+    [{ relationships: [first, slideRelationship('second', 'https://example.invalid/slide.xml', 'External')] }, relationshipError],
+    [{ relationships: [first, slideRelationship('second', '../../outside.xml')] }, relationshipError],
+    [{ relationships: [first, slideRelationship('second', 'slides/%2e%2e/outside.xml')] }, relationshipError],
+    [{ relationships: [first, slideRelationship('second', '//example.invalid/slide.xml')] }, relationshipError],
+    [{ relationships: [first, slideRelationship('second', 'slides/slide2.xml', '', 'urn:other')] }, relationshipError],
+    [{ relationships: [first, slideRelationship('second', '/ppt/slides/./slide1.xml')] }, relationshipError],
+    [{ relationships: [first, second, second] }, relationshipError],
+    [{ relationships: [first] }, relationshipError],
+    [{ ids: ['first', 'first'], relationships: [first] }, relationshipError],
+    [{ relationships: [first, second], parts: [['ppt/slides/slide1.xml', slideXml(slideShape('<d:p/>'))],
+      ['ppt/slides/slide2.xml', imageSlide, { crc: 0 }]] }, /corrupt Office archive/],
+    [{ relationships: [first, second], parts: [['ppt/slides/slide1.xml', slideXml(slideShape('<d:p/>'))],
+      ['ppt/slides/slide2.xml', imageSlide.replace('</deck:sld>', '')]] }, /unsafe Office XML/],
+  ];
+  for (const [index, [options, error]] of cases.entries()) {
+    const original = syntheticPptx({ ids, ...options });
+    const { fileName, hash } = await importBytes(backend, courseId, `invalid-${index}.pptx`, original);
+    await assert.rejects(extractDocument(backend, courseId, fileName, hash), error);
+    assert.deepEqual(await listExtractedPages(backend, courseId, fileName, hash), { record: null, pages: [] });
+    assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), original);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('Word headings, paragraphs, Lean and equations stay citable with either ZIP compression method', async (t) => {
@@ -333,10 +407,20 @@ test('OOXML caps the entry count and cumulative selected expansion while skippin
   await assert.rejects(archive.readTextPart('part-c'), /extraction limits/);
 });
 
-test('cancelling during Word paragraph traversal leaves no partial index and releases the next import', async (t) => {
+test('cancelling Office XML traversal leaves no partial index and releases the next import', async (t) => {
+  const word = syntheticDocx({ method: 0, document: wordXml('<d:p><d:r><d:t>Logic</d:t></d:r></d:p>'.repeat(900)) });
+  const deck = syntheticPptx({ method: 0, ids: ['short', 'long'],
+    relationships: [slideRelationship('short', 'slides/short.xml'), slideRelationship('long', 'slides/long.xml')],
+    parts: [['ppt/slides/short.xml', slideXml(slideShape('<d:p><d:r><d:t>First slide</d:t></d:r></d:p>'))],
+      ['ppt/slides/long.xml', slideXml(slideShape('<d:p><d:r><d:t>Logic</d:t></d:r></d:p>'.repeat(900)))]] });
+  for (const [fileName, original] of [['long.docx', word], ['long.pptx', deck]]) {
+    await t.test(fileName, (subtest) => assertOfficeCancellation(subtest, fileName, original));
+  }
+});
+
+async function assertOfficeCancellation(t, importName, original) {
   const { backend, courseId } = await setupCourse();
-  const original = syntheticDocx({ method: 0, document: wordXml('<d:p><d:r><d:t>Logic</d:t></d:r></d:p>'.repeat(900)) });
-  const { fileName, hash } = await importBytes(backend, courseId, 'long.docx', original);
+  const { fileName, hash } = await importBytes(backend, courseId, importName, original);
   const next = await importBytes(backend, courseId, 'next.md', bytes('# Next chapter'));
   const controller = new AbortController();
   const yielded = Promise.withResolvers();
@@ -353,7 +437,7 @@ test('cancelling during Word paragraph traversal leaves no partial index and rel
   assert.deepEqual(await listExtractedPages(backend, courseId, fileName, hash), { record: null, pages: [] });
   assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), original);
   assert.equal((await following).committed, 1);
-});
+}
 
 test('UTF-8 line splitting: BOM stripped, CRLF/CR/LF, no phantom trailing line', () => {
   assert.deepEqual(splitTextLines(bytes('a\nb\nc')), ['a', 'b', 'c']);
