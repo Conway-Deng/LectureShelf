@@ -9,6 +9,7 @@ import { applyCandidate, ensureCourse, importFiles, listCourseEntries, listCours
 import * as extractApi from '../src/shelf-extract.mjs';
 import { tutorEvidenceAnswer, tutorResult } from '../src/shelf-tutor-contract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
+import { syntheticDocx, wordCode, wordXml } from './fixtures/synthetic-docx.mjs';
 
 const enc = new TextEncoder();
 
@@ -165,6 +166,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   // it in t.after().
   const extractAdapter = 'data:text/javascript,' + encodeURIComponent(
     'export function kindForFileName(f) { return globalThis.selectionTestKindForFileName(f); }'
+      + 'export function sourceUnit(k) { return globalThis.selectionTestSourceUnit(k); }'
       + 'export function listExtractedPages(b, c, f, h) { return globalThis.selectionTestListExtractedPages(b, c, f, h); }'
       + 'export function resolveSourceRef(b, r) { return globalThis.selectionTestResolveSourceRef(b, r); }'
       + 'export function splitTextLines(bytes) { return globalThis.selectionTestSplitTextLines(bytes); }'
@@ -277,6 +279,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   get('folder-input').webkitdirectory = true;
   globalThis.selectionTestBackend = backend;
   globalThis.selectionTestKindForFileName = extractApi.kindForFileName;
+  globalThis.selectionTestSourceUnit = extractApi.sourceUnit;
   globalThis.selectionTestListExtractedPages = extractApi.listExtractedPages;
   globalThis.selectionTestResolveSourceRef = extractApi.resolveSourceRef;
   globalThis.selectionTestSplitTextLines = extractApi.splitTextLines;
@@ -293,6 +296,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
     delete globalThis.document;
     delete globalThis.selectionTestBackend;
     delete globalThis.selectionTestKindForFileName;
+    delete globalThis.selectionTestSourceUnit;
     delete globalThis.selectionTestListExtractedPages;
     delete globalThis.selectionTestResolveSourceRef;
     delete globalThis.selectionTestSplitTextLines;
@@ -859,6 +863,80 @@ test('picker, drop and folder queues read only after confirmation and preserve r
   assert.equal(reads, 5);
   assert.deepEqual(await listCourseEntries(backend, otherCourse), []);
   assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['flaky.txt', 'latest.txt']);
+});
+
+test('Word imports through picker, drop and folder after consent, then opens and downloads an old cited paragraph', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Synthetic Word course');
+  const { get, downloads } = await openApp(t, backend);
+  const original = syntheticDocx();
+  let reads = 0;
+  const file = (name, data = original) => ({
+    name,
+    async arrayBuffer() { reads++; return data.buffer; },
+  });
+  const entries = () => listCourseEntries(backend, courseId);
+  const picker = get('file-input');
+  const folder = get('folder-input');
+  assert.match(fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8'), /id="file-input"[^>]+accept="[^"]*\.docx[,"]/);
+
+  const confirm = get('import-confirm');
+  async function consent(expectedBefore) {
+    chooseDestination(get, courseId);
+    const before = reads;
+    assert.equal((await entries()).length, expectedBefore);
+    assert.equal(reads, before);
+    assert.equal(confirm.disabled, false);
+    await confirm.click();
+  }
+  picker.files = [file('picker.docx')];
+  picker.handlers.change();
+  assert.equal(reads, 0);
+  await consent(0);
+  assert.equal(reads, 1);
+
+  get('import-drop').handlers.drop({ preventDefault() {}, dataTransfer: {
+    files: [file('bad.docx', bytesOf('invalid archive')), file('drop.DOCX')],
+  } });
+  assert.equal(reads, 1);
+  await consent(1);
+  assert.equal(reads, 3);
+  assert.match(get('import-index-issues').children[0].textContent, /bad\.docx.*corrupt Office archive/);
+  await rowFor(get('entry-list'), 'bad.docx').querySelector('.download').click();
+  assert.equal(await downloads.at(-1).blob.text(), 'invalid archive');
+
+  folder.files = [{ ...file('folder.docx'), webkitRelativePath: 'logic/folder.docx' }];
+  folder.handlers.change();
+  assert.equal(reads, 3);
+  await consent(3);
+  assert.equal(reads, 4);
+  const saved = await entries();
+  for (const entry of saved.filter(({ fileName }) => fileName !== 'bad.docx')) {
+    assert.equal(pageItemsOf(rowFor(get('entry-list'), entry.fileName)).length, 7);
+  }
+  get('search-mode').value = 'literal';
+  get('search-query').value = 'theorem demo';
+  await get('search-form').handlers.submit({ preventDefault() {} });
+  assert.equal(get('search-results').children.length, 3);
+  assert.match(get('search-results').children[0].children[0].textContent, /Paragraph 5/);
+
+  const oldHash = saved.find(({ fileName }) => fileName === 'picker.docx').activeHash;
+  const replacement = syntheticDocx({ document: wordXml('<d:p><d:r><d:t>New version</d:t></d:r></d:p>') });
+  const { candidates: [candidate] } = await importFiles(backend, courseId, [{ name: 'picker.docx', bytes: replacement }]);
+  await applyCandidate(backend, courseId, 'picker.docx', candidate.hash);
+  await get('course-select').handlers.change();
+  const row = rowFor(get('entry-list'), 'picker.docx');
+  const oldIndex = pageItemsOf(row).findIndex(({ dataset }) => dataset.hash === oldHash && dataset.number === '5');
+  assert.ok(oldIndex >= 0);
+  await openButtonsOf(row)[oldIndex].click();
+  assert.equal(refDetailsOf(row).at(-1).dataset.kind, 'docx-paragraph');
+  assert.match(get('original-status').textContent, /Paragraphs 1–7/);
+  const paragraph = get('original-content').children[0].children[4];
+  assert.equal(paragraph.getAttribute('aria-current'), 'location');
+  assert.equal(paragraph.textContent, wordCode);
+  await get('original-controls').children[0].click();
+  assert.equal(downloads.at(-1).name, `picker.${oldHash.slice(0, 12)}.docx`);
+  assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), original);
 });
 
 test('empty workspace previews metadata, names new courses explicitly and restores the next action', async (t) => {

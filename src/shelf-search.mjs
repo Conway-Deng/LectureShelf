@@ -108,7 +108,8 @@ export async function loadCommittedPages(backend, courseId, targets, { withCover
     }
     for (const page of pages) {
       if (!page.text) continue;
-      docs.push({ id: refId(page.ref), ref: page.ref, text: page.text });
+      const { ref, text, headingLevel } = page;
+      docs.push({ id: refId(ref), ref, text, ...(headingLevel && { headingLevel }) });
     }
   }
   return withCoverage ? { docs, coverage } : docs;

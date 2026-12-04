@@ -39,6 +39,7 @@ import {
   nowStamp,
   shortHash,
 } from './shelf-core.mjs';
+import { extractDocxParagraphs } from './shelf-docx.mjs';
 
 export const PDFJS_VERSION = '6.5.438';
 export const PDFJS_ROOT = `/vendor/pdfjs-dist@${PDFJS_VERSION}`;
@@ -61,7 +62,7 @@ export function sourceRefFor(courseId, fileName, hash, kind, number, text) {
     courseId,
     fileName,
     hash,
-    kind, // "pdf-page" | "text-line"
+    kind,
     number,
     text,
     // Display id carries the short hash only. It is never a lookup key:
@@ -74,7 +75,14 @@ export function kindForFileName(fileName) {
   const name = String(fileName ?? '').toLowerCase();
   if (name.endsWith('.pdf')) return 'pdf-page';
   if (name.endsWith('.txt') || name.endsWith('.md') || name.endsWith('.markdown')) return 'text-line';
+  if (name.endsWith('.docx')) return 'docx-paragraph';
   return null;
+}
+
+export function sourceUnit(kind) {
+  if (kind === 'pdf-page') return 'page';
+  if (kind === 'docx-paragraph') return 'paragraph';
+  return 'line';
 }
 
 // UTF-8 line splitter: 1-based lines, BOM removed from the first line,
@@ -218,12 +226,9 @@ export async function readCommittedPages(txn, courseId, fileName, hash) {
   return { record, pages: pages.sort((a, b) => a.number - b.number) };
 }
 
-// A stored ref keeps resolving through its own immutable hash even after
-// the entry's active version changed. The kind is part of the lookup: a
-// "pdf-page" ref must never resolve to a "text-line" record and vice
-// versa, even when both live under the same course/file/hash.
+// A stored ref resolves its immutable hash and exact location kind.
 export async function resolveSourceRef(backend, ref) {
-  if (!ref || (ref.kind !== 'pdf-page' && ref.kind !== 'text-line')) {
+  if (!ref || !['pdf-page', 'text-line', 'docx-paragraph'].includes(ref.kind)) {
     throw new TypeError('invalid source ref kind');
   }
   if (typeof ref.number !== 'number' || !Number.isInteger(ref.number) || ref.number < 1) {
@@ -279,50 +284,50 @@ async function readVersionInstance(backend, courseId, fileName, hash, instanceId
   }
 }
 
-// TXT/MD: the whole file commits atomically (a text file cannot be
-// half-imported), cursor = number of lines committed.
-async function extractText(backend, courseId, fileName, hash, { signal, instanceId }) {
-  if (signal?.aborted) throw cancellationError();
-  const txn = backend.transaction(
-    ['courses', 'versions', 'entries', 'blobs', 'extractions', 'pages'],
-    { signal },
-  );
+// Text and Word locations commit in one transaction after parsing.
+async function extractText(backend, courseId, fileName, hash, kind, { signal, instanceId }) {
+  let txn;
   const key = extractionKeyFor(courseId, fileName, hash);
   try {
+    if (signal?.aborted) throw cancellationError();
+    const original = await readVersionBytes(backend, courseId, fileName, hash, instanceId);
+    const locations = kind === 'docx-paragraph'
+      ? await extractDocxParagraphs(original, { signal })
+      : splitTextLines(original).map((text) => ({ text }));
+    if (signal?.aborted) throw cancellationError();
+    txn = backend.transaction(['versions', 'extractions', 'pages'], { signal });
     await requireVersionInstance(txn, versionKeyFor(courseId, fileName, hash), instanceId);
-    const stored = await txn.get('blobs', blobKeyFor(courseId, hash));
-    if (!(stored instanceof Uint8Array)) throw new Error(`original bytes missing: ${fileName}`);
-    const original = new Uint8Array(stored); // private copy; stored bytes untouched
-    const lines = splitTextLines(original);
     const record = {
       key,
       courseId,
       fileName,
       hash,
-      kind: 'text-line',
+      kind,
       status: 'complete',
-      nextPage: lines.length + 1,
-      pageCount: lines.length,
-      lineCount: lines.length,
+      nextPage: locations.length + 1,
+      pageCount: locations.length,
+      ...(kind === 'text-line' && { lineCount: locations.length }),
       updatedAt: nowStamp(),
     };
     await txn.put('extractions', key, record);
-    for (let i = 0; i < lines.length; i += 1) {
+    for (const [i, { text, headingLevel }] of locations.entries()) {
       const number = i + 1;
-      await txn.put('pages', pageKeyFor(courseId, fileName, hash, number), {
-        key: pageKeyFor(courseId, fileName, hash, number),
+      const locationKey = pageKeyFor(courseId, fileName, hash, number);
+      await txn.put('pages', locationKey, {
+        key: locationKey,
         courseId,
         fileName,
         hash,
-        ref: sourceRefFor(courseId, fileName, hash, 'text-line', number, lines[i]),
-        text: lines[i],
+        ref: sourceRefFor(courseId, fileName, hash, kind, number, text),
+        text,
         number,
+        ...(headingLevel && { headingLevel }),
       });
     }
     await txn.done;
-    return { record, committed: lines.length, kind: 'text-line' };
+    return { record, committed: locations.length, kind };
   } catch (error) {
-    await txn.abort?.();
+    await txn?.abort?.();
     if (signal?.aborted || error?.name === 'ExtractionCancelled') {
       throw cancellationError();
     }
@@ -499,9 +504,9 @@ export async function extractDocument(
     : Promise.resolve(instanceId);
   // The run consumes the result when its slot starts. It may be cancelled first.
   expectedInstance.catch(() => {});
-  if (kind === 'text-line') {
+  if (kind !== 'pdf-page') {
     return serializeExtraction(
-      async () => extractText(backend, courseId, fileName, hash, { signal, instanceId: await expectedInstance }),
+      async () => extractText(backend, courseId, fileName, hash, kind, { signal, instanceId: await expectedInstance }),
       signal,
     );
   }

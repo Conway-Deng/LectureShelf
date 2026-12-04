@@ -28,6 +28,7 @@ import {
   listExtractedPages,
   loadPdfDocument,
   resolveSourceRef,
+  sourceUnit,
   splitTextLines,
 } from './shelf-extract.mjs';
 import {
@@ -166,8 +167,11 @@ const staticCopy = [...(document.querySelectorAll?.('[data-copy]') ?? [])]
   .map((node) => [node, node.textContent.trim()]);
 
 function locationText(ref) {
-  return `${t(ref.kind === 'pdf-page' ? 'Page' : 'Line')} ${ref.number}`;
+  const unit = sourceUnit(ref.kind);
+  return `${t(unit[0].toUpperCase() + unit.slice(1))} ${ref.number}`;
 }
+
+const textRangeLabel = (kind) => kind === 'docx-paragraph' ? 'Paragraphs' : 'Lines';
 
 function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
@@ -382,7 +386,7 @@ async function refreshLibrary() {
         <button type="button" class="extract-cancel secondary" data-file="${esc(entry.fileName)}" hidden>${t('Cancel extraction')}</button>
       </div>
       <p class="extract-status" role="status" hidden></p>
-      <ul class="page-list" hidden aria-label="Extracted page and line references"></ul>
+      <ul class="page-list" hidden aria-label="Extracted source references"></ul>
       <ul class="version-list" hidden></ul>`;
     els.entryList.append(li);
     state.extractionRows.set(entry.fileName, { entry, li, indexed: false });
@@ -721,7 +725,7 @@ function studyText(tag, content) {
 function renderStudyStep({ title, ref, from, to, prompt, revision, passages }, isCurrent, mode = 'plan', returnToQuiz) {
   const item = document.createElement('li');
   const source = from === to ? locationText(ref)
-    : `${t('Lines')} ${from}–${to} · ${t('exercise on line')} ${ref.number}`;
+    : `${t(textRangeLabel(ref.kind))} ${from}–${to} · ${t(`exercise on ${sourceUnit(ref.kind)}`)} ${ref.number}`;
   const location = studyText('p', `${title} · ${source}`);
   item.append(location);
   appendReferenceActions(item, ref, location, isCurrent, { returnToQuiz });
@@ -1119,7 +1123,7 @@ async function renderExtractionState(entry, li) {
   }
   if (record) {
     const count = pages.length;
-    const label = record.kind === 'text-line' ? 'line' : 'page';
+    const label = sourceUnit(record.kind);
     const done = record.status === 'complete';
     statusParts.push(`${done ? 'complete' : 'in progress'} \u00b7 ${count ?? '?'} ${label}${count === 1 ? '' : 's'} committed \u00b7 ${hash.slice(0, 12)}`);
     if (!start.disabled && !done) start.textContent = t('Resume extraction');
@@ -1150,7 +1154,7 @@ function renderCommittedPages(entry, li, groups) {
     heading.className = 'page-group';
     heading.dataset.hash = group.hash;
     heading.dataset.active = String(group.hash === activeHash);
-    const kindLabel = group.pages[0].ref.kind === 'pdf-page' ? 'pages' : 'lines';
+    const kindLabel = `${sourceUnit(group.pages[0].ref.kind)}s`;
     heading.textContent = `${group.hash === activeHash ? 'active' : 'kept'} ${kindLabel} \u00b7 ${group.hash.slice(0, 12)} \u00b7 ${group.pages.length} committed`;
     list.append(heading);
     for (const page of group.pages) {
@@ -1161,9 +1165,7 @@ function renderCommittedPages(entry, li, groups) {
       item.dataset.hash = page.ref.hash;
       const label = document.createElement('span');
       label.className = 'page-label';
-      label.textContent = page.ref.kind === 'pdf-page'
-        ? `Page ${page.ref.number}`
-        : `Line ${page.ref.number}`;
+      label.textContent = locationText(page.ref);
       const text = document.createElement('span');
       text.className = 'page-text';
       text.textContent = page.text;
@@ -1249,7 +1251,7 @@ async function runExtraction(entry) {
     complete = true;
     if (!visible()) return;
     const count = result.committed;
-    settledStatus = `Extraction ${result.record.status}: ${count} new ${result.kind === 'text-line' ? 'line' : 'page'}${count === 1 ? '' : 's'} committed.`;
+    settledStatus = `Extraction ${result.record.status}: ${count} new ${sourceUnit(result.kind)}${count === 1 ? '' : 's'} committed.`;
   } catch (error) {
     const cancelled = error?.name === 'ExtractionCancelled';
     if (!task.removed) updateImportIndex(entry, cancelled ? 'cancelled' : 'failed', cancelled ? undefined : error.message);
@@ -1371,14 +1373,15 @@ async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurre
     els.readerControls.append(workspaceButton(t('Back to quiz'), () => { if (active()) return returnToQuiz(); }));
   }
   const getBytes = () => getVersionBytes(state.backend, courseId, fileName, hash);
+  const kind = kindForFileName(fileName);
   let locationRequest = 0;
   function updateContext(start, end) {
     const request = ++locationRequest;
     changeTutorContext();
     state.selectedConcept = null;
     if (request > 1 || ref) {
-      const location = start === end ? `${t(kindForFileName(fileName) === 'pdf-page' ? 'Page' : 'Line')} ${start}`
-        : `${t('Lines')} ${start}–${end}`;
+      const location = start === end ? locationText({ kind, number: start })
+        : `${t(textRangeLabel(kind))} ${start}–${end}`;
       state.tutorSelection = { type: 'page', courseId, fileName, hash, from: start, to: end, label: fileName, location };
     }
     renderTutorContext();
@@ -1404,8 +1407,13 @@ async function openOriginal({ courseId, fileName, hash }, { ref, anchor, isCurre
       detail.dataset.hash = hash;
       if (isCurrent()) anchor?.after(detail);
     }
-    if (kindForFileName(fileName) === 'pdf-page') {
+    if (kind === 'pdf-page') {
       await openPdfOriginal({ courseId, fileName, hash, getBytes, active, signal, resolved, updateContext });
+    } else if (kind === 'docx-paragraph') {
+      const { record, pages } = await listExtractedPages(state.backend, courseId, fileName, hash);
+      if (!active()) return;
+      if (record && record.pageCount !== pages.length) throw new Error('Word paragraph references are incomplete.');
+      await openTextOriginal(pages.map(({ text }) => text), ref?.number ?? 1, active, updateContext, kind);
     } else {
       const bytes = await getBytes();
       if (active()) await openTextOriginal(splitTextLines(bytes), ref?.number ?? 1, active, updateContext);
@@ -1469,28 +1477,30 @@ async function openPdfOriginal({ courseId, fileName, hash, getBytes, active, sig
   });
 }
 
-function openTextOriginal(lines, selected, active, updateContext) {
-  if (!lines.length) {
-    els.readerStatus.textContent = t('This file has no text.');
+function openTextOriginal(locations, selected, active, updateContext, kind = 'text-line') {
+  if (!locations.length) {
+    els.readerStatus.textContent = t(kind === 'docx-paragraph'
+      ? 'Extract and index this Word document to read its paragraphs here.' : 'This file has no text.');
     return;
   }
   const blockSize = 80;
   const initial = 1 + Math.floor((selected - 1) / blockSize) * blockSize;
-  return readerNavigation('lines', initial, lines.length, blockSize, active, (start, end) => {
+  const label = textRangeLabel(kind);
+  return readerNavigation(label.toLowerCase(), initial, locations.length, blockSize, active, (start, end) => {
     const contextReady = updateContext(start, end);
     const list = document.createElement('ol');
     list.className = 'original-lines';
     list.start = start;
     let highlighted;
     for (let number = start; number <= end; number++) {
-      const line = studyText('li', lines[number - 1]);
+      const line = studyText('li', locations[number - 1]);
       if (number === selected) {
         line.setAttribute('aria-current', 'location');
         highlighted = line;
       }
       list.append(line);
     }
-    els.readerStatus.textContent = `${t('Lines')} ${start}–${end} / ${lines.length}`;
+    els.readerStatus.textContent = `${t(label)} ${start}–${end} / ${locations.length}`;
     els.readerContent.replaceChildren();
     els.readerContent.append(list);
     if (start === initial && selected > 1) highlighted?.scrollIntoView?.({ block: 'nearest' });
@@ -1504,7 +1514,9 @@ function download(bytes, fileName, hash) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = hash ? `${fileName}.${hash.slice(0, 12)}.bin` : fileName;
+  if (!hash) a.download = fileName;
+  else if (kindForFileName(fileName) === 'docx-paragraph') a.download = `${fileName.slice(0, -5)}.${hash.slice(0, 12)}.docx`;
+  else a.download = `${fileName}.${hash.slice(0, 12)}.bin`;
   document.body.append(a);
   a.click();
   a.remove();

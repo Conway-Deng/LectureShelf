@@ -22,6 +22,10 @@ import {
   splitTextLines,
 } from '../src/shelf-extract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
+import { openOoxml } from '../src/shelf-ooxml.mjs';
+import { search } from '../src/shelf-search.mjs';
+import { buildCourseMap } from '../src/shelf-study.mjs';
+import { syntheticDocx, wordCode, wordXml, zipParts } from './fixtures/synthetic-docx.mjs';
 
 const root = fs.realpathSync('.');
 const enc = new TextEncoder();
@@ -204,12 +208,151 @@ const EXPECTED_PDF_PAGES = [
   'Third page summary\nStable anchor gamma',
 ];
 
-test('kind detection: PDF -> physical page, TXT/MD -> text line, others unsupported', () => {
+test('kind detection supports PDF pages, text lines and Word paragraphs', () => {
   assert.equal(kindForFileName('a.PDF'), 'pdf-page');
   assert.equal(kindForFileName('notes.pdf'), 'pdf-page');
   assert.equal(kindForFileName('notes.txt'), 'text-line');
   assert.equal(kindForFileName('notes.MD'), 'text-line');
-  assert.equal(kindForFileName('notes.docx'), null);
+  assert.equal(kindForFileName('notes.DOCX'), 'docx-paragraph');
+  assert.equal(kindForFileName('notes.doc'), null);
+});
+
+test('Word headings, paragraphs, Lean and equations stay citable with either ZIP compression method', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network request'); });
+  const { backend, courseId } = await setupCourse();
+  for (const [method, descriptor] of [[0, undefined], [8, 'signed'], [8, 'unsigned']]) {
+    const fileName = `Lab-${method}-${descriptor}.docx`;
+    const original = syntheticDocx({ method, descriptor });
+    const { hash } = await importBytes(backend, courseId, fileName, original);
+    const result = await extractDocument(backend, courseId, fileName, hash);
+    assert.equal(result.committed, 7);
+    const { pages } = await listExtractedPages(backend, courseId, fileName, hash);
+    assert.deepEqual(pages.map(({ number, text, headingLevel }) => [number, text, headingLevel]), [
+      [1, 'Natural deduction', 1], [2, 'Proofs use ∀, ∃ & ⊢.', undefined], [3, '', undefined],
+      [4, 'Implication', 2], [5, wordCode, undefined], [6, 'α ∧ β <script> 😀', undefined],
+      [7, 'Second table cell', undefined],
+    ]);
+    assert.ok(pages.every(({ ref }) => ref.kind === 'docx-paragraph' && ref.hash === hash));
+    assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), original);
+    const hits = await search(backend, courseId, 'α ∧ β');
+    assert.equal(hits.find(({ ref }) => ref.hash === hash)?.ref.number, 6);
+    const chapter = (await buildCourseMap(backend, courseId)).chapters.find((item) => item.concepts[0].ref.hash === hash);
+    assert.equal(chapter.title, 'Natural deduction');
+    assert.equal(chapter.concepts.find(({ title }) => title === 'Implication').ref.number, 5);
+
+    const replacement = syntheticDocx({ document: wordXml('<d:p><d:r><d:t>Replacement text</d:t></d:r></d:p>') });
+    const { candidates: [candidate] } = await importFiles(backend, courseId, [{ name: fileName, bytes: replacement }]);
+    await applyCandidate(backend, courseId, fileName, candidate.hash);
+    await extractDocument(backend, courseId, fileName, candidate.hash);
+    assert.equal((await resolveSourceRef(backend, pages[4].ref)).text, wordCode);
+    assert.equal((await search(backend, courseId, 'α ∧ β')).some(({ ref }) => ref.hash === hash), false);
+    assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), original);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('standalone Word block equations keep their own paragraph citations', async () => {
+  const { backend, courseId } = await setupCourse();
+  const fileName = 'equations.docx';
+  const body = `<d:p><d:r><d:t>Prove the implication.</d:t></d:r></d:p>
+    <m:oMathPara><m:oMath><m:r><m:t>P → Q</m:t></m:r></m:oMath></m:oMathPara>
+    <d:p><d:r><d:t>Next step.</d:t></d:r></d:p>`;
+  const original = syntheticDocx({ document: wordXml(body) });
+  const { hash } = await importBytes(backend, courseId, fileName, original);
+  const result = await extractDocument(backend, courseId, fileName, hash);
+  assert.equal(result.committed, 3);
+  const { pages } = await listExtractedPages(backend, courseId, fileName, hash);
+  assert.deepEqual(pages.map(({ number, text }) => [number, text]), [
+    [1, 'Prove the implication.'], [2, 'P → Q'], [3, 'Next step.'],
+  ]);
+  const [, equation] = pages;
+  assert.equal((await resolveSourceRef(backend, equation.ref)).text, 'P → Q');
+  assert.equal((await search(backend, courseId, 'P → Q')).find(({ ref }) => ref.hash === hash)?.ref.number, 2);
+  assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), original);
+
+  const only = syntheticDocx({ document: wordXml('<m:oMathPara><m:oMath><m:r><m:t>α ∧ β</m:t></m:r></m:oMath></m:oMathPara>') });
+  const onlyName = 'only-equation.docx';
+  const { hash: onlyHash } = await importBytes(backend, courseId, onlyName, only);
+  await extractDocument(backend, courseId, onlyName, onlyHash);
+  const { pages: onlyPages } = await listExtractedPages(backend, courseId, onlyName, onlyHash);
+  assert.deepEqual(onlyPages.map(({ text }) => text), ['α ∧ β']);
+  assert.equal((await search(backend, courseId, 'α ∧ β')).find(({ ref }) => ref.hash === onlyHash)?.ref.number, 1);
+});
+
+test('invalid Word files preserve their originals, leave no index and release the extraction queue', async () => {
+  const { backend, courseId } = await setupCourse();
+  const part = 'word/document.xml';
+  const xml = wordXml();
+  const truncated = syntheticDocx().subarray(0, -1);
+  const wrongLocal = zipParts([[part, xml]]);
+  wrongLocal[30] ^= 1;
+  const cases = [
+    [truncated, /corrupt Office archive/],
+    [wrongLocal, /corrupt Office archive/],
+    [zipParts([[part, xml, { crc: 0 }]]), /corrupt Office archive/],
+    [zipParts([[part, xml, { descriptor: 'signed', badDescriptor: true }]]), /corrupt Office archive/],
+    [zipParts([[part, xml], ['../hidden.xml', 'ignored']]), /corrupt Office archive/],
+    [zipParts([[part, xml], ['word/DOCUMENT.xml', 'duplicate']]), /corrupt Office archive/],
+    [zipParts([[part, xml, { flags: 1 }]]), /Encrypted Office/],
+    [Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1), /Encrypted Office/],
+    [zipParts([[part, xml, { size: 8 * 1024 * 1024 + 1 }]]), /extraction limits/],
+    [zipParts([[part, 'A'.repeat(1024 * 1024), { size: 32 }]]), /corrupt Office archive/],
+    [syntheticDocx({ document: xml.replace('UTF-8', 'windows-1252') }), /Unsupported Office document encoding/],
+    [zipParts([[part, Uint8Array.of(0xc3, 0x28)]]), /Unsupported Office document encoding/],
+    [syntheticDocx({ document: '<!DOCTYPE d:document [<!ENTITY external SYSTEM "https://example.invalid/">]>' + xml }), /unsafe Office XML/],
+    [syntheticDocx({ document: wordXml('<d:p><d:r><d:t>&custom;</d:t></d:r></d:p>') }), /unsafe Office XML/],
+    [syntheticDocx({ document: xml.replace('</d:body>', '</d:bogus>') }), /unsafe Office XML/],
+    [syntheticDocx({ document: wordXml('<d:p/><d:p><d:r><d:t>   </d:t></d:r></d:p>') }), /No extractable text/],
+  ];
+  const failures = await Promise.all(cases.map(async ([original, error], index) => {
+    const { fileName, hash } = await importBytes(backend, courseId, `invalid-${index}.docx`, original);
+    return { fileName, hash, original, error };
+  }));
+  const next = await importBytes(backend, courseId, 'next.txt', bytes('Still usable'));
+  const assertions = failures.map(async ({ fileName, hash, original, error }) => {
+    await assert.rejects(extractDocument(backend, courseId, fileName, hash), error);
+    assert.deepEqual(await listExtractedPages(backend, courseId, fileName, hash), { record: null, pages: [] });
+    assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), original);
+  });
+  const following = extractDocument(backend, courseId, next.fileName, next.hash);
+  await Promise.all(assertions);
+  assert.equal((await following).committed, 1);
+});
+
+test('OOXML caps the entry count and cumulative selected expansion while skipping unselected payloads', async () => {
+  const tooMany = zipParts(Array.from({ length: 2049 }, (_, i) => [`part-${i}`, '']), 0);
+  assert.throws(() => openOoxml(tooMany), /extraction limits/);
+  const data = ' '.repeat(8 * 1024 * 1024);
+  const archive = openOoxml(zipParts([
+    ['word/document.xml', wordXml()], ['word/embeddings/ignored', 'unchecked', { size: 0xfffffffe }],
+    ['part-a', data], ['part-b', data], ['part-c', data],
+  ]));
+  assert.equal(await archive.readTextPart('word/document.xml'), wordXml());
+  assert.equal((await archive.readTextPart('part-a')).length, data.length);
+  assert.equal((await archive.readTextPart('part-b')).length, data.length);
+  await assert.rejects(archive.readTextPart('part-c'), /extraction limits/);
+});
+
+test('cancelling during Word paragraph traversal leaves no partial index and releases the next import', async (t) => {
+  const { backend, courseId } = await setupCourse();
+  const original = syntheticDocx({ method: 0, document: wordXml('<d:p><d:r><d:t>Logic</d:t></d:r></d:p>'.repeat(900)) });
+  const { fileName, hash } = await importBytes(backend, courseId, 'long.docx', original);
+  const next = await importBytes(backend, courseId, 'next.md', bytes('# Next chapter'));
+  const controller = new AbortController();
+  const yielded = Promise.withResolvers();
+  const setTimer = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 0) yielded.resolve();
+    return setTimer(callback, delay, ...args);
+  });
+  const pending = extractDocument(backend, courseId, fileName, hash, { signal: controller.signal });
+  const following = extractDocument(backend, courseId, next.fileName, next.hash);
+  assert.equal(await Promise.race([yielded.promise.then(() => 'yielded'), pending.then(() => 'committed')]), 'yielded');
+  controller.abort();
+  await assert.rejects(pending, { name: 'ExtractionCancelled' });
+  assert.deepEqual(await listExtractedPages(backend, courseId, fileName, hash), { record: null, pages: [] });
+  assert.deepEqual(await getVersionBytes(backend, courseId, fileName, hash), original);
+  assert.equal((await following).committed, 1);
 });
 
 test('UTF-8 line splitting: BOM stripped, CRLF/CR/LF, no phantom trailing line', () => {
@@ -829,7 +972,7 @@ test('PDF extraction stall: hang never commits a partial page and cancellation s
 
 test('unsupported file types are rejected loudly', async () => {
   const { backend, courseId } = await setupCourse();
-  const { fileName, hash } = await importBytes(backend, courseId, 'photo.docx', bytes('fake docx'));
+  const { fileName, hash } = await importBytes(backend, courseId, 'photo.zip', bytes('fake ZIP'));
   await assert.rejects(
     () => extractDocument(backend, courseId, fileName, hash),
     /unsupported file type/,

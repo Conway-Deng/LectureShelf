@@ -1,5 +1,5 @@
 import { entryKeyFor, nowStamp, sha256Hex } from './shelf-core.mjs';
-import { readCommittedPages } from './shelf-extract.mjs';
+import { readCommittedPages, sourceUnit } from './shelf-extract.mjs';
 import { validateBackend } from './shelf-import.mjs';
 import { refId } from './shelf-search.mjs';
 
@@ -7,7 +7,8 @@ const materialStores = ['courses', 'entries', 'extractions', 'pages'];
 const attemptStores = [...materialStores, 'attempts'];
 const encoder = new TextEncoder();
 
-function headingFor({ ref, text }) {
+function headingFor({ ref, text, headingLevel }) {
+  if (ref.kind === 'docx-paragraph') return headingLevel ? text.trim() : null;
   const [firstLine, nextLine] = text.trim().split('\n', 2);
   const markdown = firstLine.match(/^#{1,6}\s+(.+?)(?:\s+#+)?$/u);
   if (markdown) return markdown[1];
@@ -19,7 +20,8 @@ function headingFor({ ref, text }) {
 }
 
 export function studyLocation(ref) {
-  return `${ref.kind === 'pdf-page' ? 'Page' : 'Line'} ${ref.number}`;
+  const unit = sourceUnit(ref.kind);
+  return `${unit[0].toUpperCase()}${unit.slice(1)} ${ref.number}`;
 }
 
 export async function buildStudyPath(backend, courseId) {
@@ -90,9 +92,9 @@ async function chaptersFromPath(path, passagesByFile) {
     let chapter;
     for (const step of steps) {
       const first = passages.get(step.from);
-      const isChapterHeading = step.ref.kind === 'pdf-page'
-        ? /^(chapter|week)\s+\d+\b/i.test(headingFor(first) ?? '')
-        : /^#\s+\S/u.test(first.text.trimStart());
+      const isChapterHeading = first.ref.kind === 'docx-paragraph' ? first.headingLevel === 1
+        : first.ref.kind === 'pdf-page' ? /^(chapter|week)\s+\d+\b/i.test(headingFor(first) ?? '')
+          : /^#\s+\S/u.test(first.text.trimStart());
       if (!chapter || isChapterHeading) {
         chapter = { id: refId(first.ref), title: isChapterHeading ? step.title : fileName, concepts: [] };
         chapters.push(chapter);
@@ -130,14 +132,15 @@ export async function buildCourseMap(backend, courseId, previous = null) {
       const hasText = pages.some(({ text }) => text.trim());
       files.push({ courseId, fileName, hash, committed: pages.length, total: record?.pageCount ?? null,
         status: !record ? 'unindexed' : !complete ? 'partial' : hasText ? 'indexed' : 'empty' });
-      const passages = pages.map(({ ref, text }) => ({ id: refId(ref), ref, text }));
+      const passages = pages.map(({ ref, text, headingLevel }) => ({ id: refId(ref), ref, text,
+        ...(headingLevel && { headingLevel }) }));
       for (const passage of passages) docs.push(passage);
       passagesByFile.set(fileName, new Map(passages.map((passage) => [passage.ref.number, passage])));
     }
     return { files, docs, passagesByFile };
   });
   const materialRevision = await sha256Hex(encoder.encode(JSON.stringify(
-    [courseId, docs.map(({ id, text }) => [id, text])],
+    [courseId, docs.map(({ id, text, headingLevel }) => headingLevel ? [id, text, headingLevel] : [id, text])],
   )));
   const coverage = { total: files.length, indexed: 0, partial: 0, empty: 0, unindexed: 0 };
   for (const { status } of files) coverage[status]++;
