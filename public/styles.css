@@ -1,32 +1,25 @@
 /* Lecture Shelf stylesheet (T0 shell + T1 import UI). */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   font-family: system-ui, sans-serif;
+  --page: #f4f6f8;
+  --ink: #1f2933;
   --card: #ffffff;
-  --card-border: #e3e0d8;
-  --accent: #4a5d23;
+  --card-border: #d7dee6;
+  --accent: #2f6f4f;
+  --accent-soft: #e3f0e9;
+  --accent-border: #9dbfaf;
   --accent-ink: #ffffff;
-  --muted: #6f6b62;
+  --muted: #55606c;
   --error: #a03123;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --card: #232219;
-    --card-border: #3a3830;
-    --accent: #a3bf5f;
-    --accent-ink: #1c1b12;
-    --muted: #a09a8c;
-    --error: #e0796b;
-  }
+  --focus: #2f6f4f;
 }
 body {
   margin: 0;
   min-height: 100vh;
-  background: #f5f4f0;
-  color: #1c1b18;
-}
-@media (prefers-color-scheme: dark) {
-  body { background: #171611; color: #ece8dd; }
+  background: var(--page);
+  color: var(--ink);
+  line-height: 1.55;
 }
 .shell {
   max-width: 96rem;
@@ -37,7 +30,6 @@ body {
   font-family: ui-monospace, monospace;
   font-size: 0.8rem;
   word-break: break-all;
-  opacity: 0.7;
 }
 .app:not([hidden]) {
   display: grid;
@@ -64,18 +56,41 @@ body {
   list-style: none;
   padding: 0;
 }
-.course-card h3 { margin-top: 0; }
-.course-card details { margin-top: 0.75rem; }
-.course-card summary { cursor: pointer; }
-.course-card details button { margin: 0.5rem 0.5rem 0 0; }
+.course-card { display: flex; flex-direction: column; align-items: flex-start; }
+.course-card h3 { margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+.course-card-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: auto; }
+.course-card-actions .course-delete { color: var(--error); }
 .workspace-nav {
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+  padding: 0.35rem;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
 }
-.workspace-nav button[aria-current="page"] { text-decoration: underline; text-underline-offset: 0.25em; }
-.workspace-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.workspace-nav button {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 7px;
+  color: var(--ink);
+  font-weight: 550;
+}
+.workspace-nav button:hover { background: var(--accent-soft); }
+.workspace-nav button[aria-current="page"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: #1c4534;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+:is(button, a, input, select, textarea, summary, [tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.build-details { margin-top: 1rem; font-size: 0.85rem; color: var(--muted); }
+.build-details summary { cursor: pointer; }
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -101,14 +116,30 @@ body {
 }
 .workspace-column .card, .tutor-drawer { overflow-wrap: anywhere; }
 .workspace-column :is(input, select), .tutor-drawer input { max-width: 100%; box-sizing: border-box; }
-.chapters { padding-inline-start: 1rem; }
+.chapters {
+  max-height: 16rem;
+  overflow: auto;
+  padding: 0.25rem 0.25rem 0.25rem 1rem;
+}
 .chapters li { margin: 0.35rem 0; }
 .chapters button { text-align: start; }
 .study-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.study-switch [aria-pressed="true"], .chapters [aria-current="true"] {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.study-switch [aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: #1c4534;
+  opacity: 1;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
 }
+.chapters [aria-current="true"] {
+  background: var(--accent-soft);
+  color: #1c4534;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+.card summary { cursor: pointer; }
+.app[hidden], section[hidden], details[hidden] { display: none; }
 .original-reader canvas { display: block; max-width: 100%; height: auto; margin: 0.75rem auto 0; }
 .original-lines {
   font-family: monospace;

@@ -19,6 +19,7 @@
         </select>
       </label>
     </header>
+    <p id="workspace-loading" class="status" role="status" data-copy>Loading courses…</p>
     <section id="app" class="app" hidden>
       <nav class="workspace-nav" aria-labelledby="workspace-nav-label">
         <span id="workspace-nav-label" class="visually-hidden" data-copy>Course workspace</span>
@@ -37,7 +38,8 @@
       </section>
       <nav class="card" id="chapter-nav" aria-labelledby="chapter-heading" hidden>
         <h2 id="chapter-heading" data-copy>Course materials</h2>
-        <div class="study-switch" role="group" aria-label="Browse course materials">
+        <div class="study-switch" role="group" aria-labelledby="study-browse-label">
+          <span id="study-browse-label" class="visually-hidden" data-copy>Browse course materials</span>
           <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-file-list" data-copy>Files</button>
           <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>Topics</button>
         </div>
@@ -97,15 +99,16 @@
         </details>
         <div class="import-actions">
           <button id="import-open-course" type="button" class="primary" hidden data-copy>Open course</button>
+          <button id="import-review-versions" type="button" class="secondary" aria-controls="candidates" aria-expanded="false" hidden data-copy>Review pending versions</button>
           <button id="import-retry-index" type="button" class="secondary" hidden data-copy>Retry indexing saved files</button>
         </div>
       </section>
 
-      <section id="candidates" class="candidates card" hidden>
-        <h2 data-copy>Candidate versions</h2>
+      <details id="candidates" class="candidates card" hidden>
+        <summary id="candidate-summary">Candidate versions</summary>
         <p class="hint" data-copy>Choose which version to use. All saved originals remain available.</p>
         <ul id="candidate-list" class="candidate-list"></ul>
-      </section>
+      </details>
       <section id="library" class="library card" hidden>
         <h2 data-copy>Course materials</h2>
         <p id="index-coverage" class="status" role="status"></p>
@@ -144,10 +147,11 @@
                 <option value="literal" data-copy>Literal (exact substring)</option>
               </select>
             </label>
-            <label>
-              <span data-copy>Version scope</span>
+            <details>
+              <summary data-copy>Version scope</summary>
+              <label class="visually-hidden" for="search-version" data-copy>Version scope</label>
               <select id="search-version"></select>
-            </label>
+            </details>
           </div>
           <button type="submit" class="primary" data-copy>Search</button>
         </form>
@@ -214,13 +218,16 @@
     <p id="app-error" class="error" role="alert" hidden></p>
 
     <section class="samples">
-      <h2>Public samples</h2>
+      <h2 data-copy>Public samples</h2>
       <ul>
         <li><a href="/samples/structured-revision-notes.md">Field Notes on Structured Revision (Markdown)</a></li>
         <li><a href="/samples/structured-revision-notes.txt">Field Notes on Structured Revision (plain text)</a></li>
       </ul>
     </section>
-    <p id="build-id" class="build-id">loading build id&hellip;</p>
+    <details id="build-details" class="build-details">
+      <summary id="build-summary" data-copy>Build and diagnostics</summary>
+      <p id="build-id" class="build-id">Loading build ID…</p>
+    </details>
   </main>
   <script type="module" src="/assets/main.js"></script>
 </body>

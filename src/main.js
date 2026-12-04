@@ -64,11 +64,13 @@ const els = {
   importStatus: $('import-status'),
   importIndexStatus: $('import-index-status'),
   importOpen: $('import-open-course'),
+  importReviewVersions: $('import-review-versions'),
   importRetryIndex: $('import-retry-index'),
   importIndexDetails: $('import-index-details'),
   importIndexIssues: $('import-index-issues'),
   courseAddMaterials: $('course-add-materials'),
   candidates: $('candidates'),
+  candidateSummary: $('candidate-summary'),
   candidateList: $('candidate-list'),
   library: $('library'),
   entryList: $('entry-list'),
@@ -128,6 +130,8 @@ const state = {
   importTarget: null,
   importSuggestion: '',
   importIndex: null,
+  candidates: [],
+  buildId: undefined,
   language: 'en',
   selectedConcept: null,
   selectedConceptRevision: null,
@@ -233,6 +237,7 @@ function renderCourseChoices() {
     state.courseId = kept ? kept.id : state.courses[0].id;
     els.courseSelect.value = state.courseId;
   }
+  if (prev !== state.courseId) renderCandidates([]);
   renderImportCourses();
   renderPending();
   renderImportIndex();
@@ -262,12 +267,17 @@ function renderCourseCards() {
     const card = studyText('li', '');
     card.className = 'card course-card';
     card.dataset.courseId = course.id;
+    const actions = document.createElement('div');
+    actions.className = 'course-card-actions';
     const open = workspaceButton(t('Open course'), () => openCourse(course.id));
-    const manage = document.createElement('details');
-    manage.append(studyText('summary', t('Manage')),
-      workspaceButton(t('Rename'), () => onRenameCourse(course.id)),
-      workspaceButton(t('Delete'), () => onDeleteCourse(course.id)));
-    card.append(studyText('h3', courseLabel(course)), open, manage);
+    open.className = 'primary';
+    const rename = workspaceButton(t('Rename'), () => onRenameCourse(course.id));
+    rename.setAttribute('aria-label', t('Rename {course}').replace('{course}', () => courseLabel(course)));
+    const remove = workspaceButton(t('Delete'), () => onDeleteCourse(course.id));
+    remove.className = 'course-delete';
+    remove.setAttribute('aria-label', t('Delete {course}').replace('{course}', () => courseLabel(course)));
+    actions.append(open, rename, remove);
+    card.append(studyText('h3', courseLabel(course)), actions);
     list.append(card);
   }
 }
@@ -1659,6 +1669,7 @@ const canRetryIndex = ({ status }) => status === 'failed' || status === 'cancell
 function renderImportIndex() {
   const batch = state.importIndex;
   els.importOpen.hidden = !batch;
+  els.importReviewVersions.hidden = batch?.courseId !== state.courseId || !state.candidates.length;
   els.importIndexStatus.hidden = !batch;
   els.importIndexDetails.hidden = true;
   els.importRetryIndex.hidden = true;
@@ -1673,7 +1684,7 @@ function renderImportIndex() {
   const issues = materials.filter(({ status }) => Object.hasOwn(importIndexIssues, status));
   const saved = t('Files saved: {count}.').replace('{count}', batch.saved);
   const summary = waiting ? t('Indexing… {done}/{total}').replace('{done}', materials.length - waiting).replace('{total}', materials.length)
-    : materials.length ? t('Indexed: {count}.').replace('{count}', indexed) : t('Review candidate versions below.');
+    : materials.length ? t('Indexed: {count}.').replace('{count}', indexed) : '';
   const attention = issues.length ? t('Need attention: {count}.').replace('{count}', issues.length) : '';
   els.importOpen.textContent = t(indexed ? 'Continue studying' : 'Open course');
   els.importIndexStatus.textContent = [saved, summary, attention].filter(Boolean).join(' ');
@@ -1819,9 +1830,12 @@ async function onConfirmImport() {
         queueExtraction(entry);
       }
       if (current) {
+        if (courseId !== state.courseId) {
+          state.courseId = courseId;
+          renderCandidates([]);
+        }
         state.importIndex.saved += result.count;
         renderImportIndex();
-        state.courseId = courseId;
         els.courseSelect.value = courseId;
         renderImportCourses(courseId);
         renderPending();
@@ -1862,8 +1876,7 @@ function resetImportQueue() {
 async function refreshCandidates() {
   const courseId = state.courseId;
   if (!courseId) {
-    els.candidateList.replaceChildren();
-    els.candidates.hidden = true;
+    renderCandidates([]);
     return;
   }
   const candidates = await listPendingCandidates(state.backend, courseId);
@@ -1871,18 +1884,22 @@ async function refreshCandidates() {
 }
 
 function renderCandidates(candidates) {
+  const hadDecisionFocus = els.candidateList.contains(document.activeElement);
+  state.candidates = candidates;
   els.candidateList.replaceChildren();
-  if (!candidates || candidates.length === 0) {
-    els.candidates.hidden = true;
-    return;
-  }
+  els.candidateSummary.textContent = candidates.length
+    ? t('Candidate versions: {count} pending review').replace('{count}', candidates.length)
+    : t('Candidate versions');
+  els.candidates.hidden = !candidates.length;
+  if (!candidates.length) els.candidates.open = false;
+  els.importReviewVersions.hidden = state.importIndex?.courseId !== state.courseId || !candidates.length;
   for (const c of candidates) {
     const li = document.createElement('li');
     li.className = 'candidate';
     li.innerHTML = `
       <div class="candidate-head">
         <span class="candidate-name" title="${esc(c.fileName)}">${esc(c.fileName)}</span>
-        <span class="candidate-meta">new ${c.shortHash} &middot; ${fmtBytes(c.size)} &middot; current active ${c.activeHash.slice(0, 12)}</span>
+        <span class="candidate-meta">${t('New version')} ${c.shortHash} &middot; ${fmtBytes(c.size)} &middot; ${t('Current version')} ${c.activeHash.slice(0, 12)}</span>
       </div>
       <button type="button" class="primary" data-file="${esc(c.fileName)}" data-hash="${c.hash}">${t('Use this version (confirm)')}</button>
       <button type="button" class="secondary" data-file="${esc(c.fileName)}">${t('Keep current active')}</button>`;
@@ -1891,7 +1908,10 @@ function renderCandidates(candidates) {
     });
     els.candidateList.append(li);
   }
-  els.candidates.hidden = false;
+  if (hadDecisionFocus) {
+    const next = candidates.length ? els.candidateSummary : els.importOpen.hidden ? els.importCourse : els.importOpen;
+    next.focus();
+  }
 }
 
 async function onCandidateDecision({ courseId, fileName, hash }, activate) {
@@ -1910,13 +1930,13 @@ async function onCandidateDecision({ courseId, fileName, hash }, activate) {
     }
     if (activate) invalidateSearch();
     setStatus(activate
-      ? `Active version for "${fileName}" is now ${hash.slice(0, 12)}. Old versions stay retrievable.`
-      : `Kept current active version for "${fileName}". The candidate stays retrievable under Versions.`);
+      ? t('Active version for “{file}” is now {hash}. Previous versions stay available.').replace('{hash}', hash.slice(0, 12)).replace('{file}', () => fileName)
+      : t('Kept the current version of “{file}”. The candidate is available under Versions.').replace('{file}', () => fileName));
     await refreshCandidates();
     if (activate && courseId === state.courseId) await refreshLibrary();
     if (activate) await drainExtractionQueue();
   } catch (error) {
-    if (courseId === state.courseId) showError(`Could not save version decision: ${error.message}`);
+    if (courseId === state.courseId) showError(`${t('Could not save version decision')} · ${error.message}`);
   }
 }
 
@@ -1938,23 +1958,29 @@ async function onCourseSelectChange() {
   }
   if (courseId !== state.courseId) {
     state.courseId = courseId;
+    renderCandidates([]);
     resetImportQueue();
   }
   await refreshSelectedCourse(courseId);
   renderPending();
 }
 
+function renderBuildId() {
+  els.buildId.textContent = state.buildId === undefined ? t('Loading build ID…')
+    : state.buildId ? t('Build ID: {id}').replace('{id}', () => state.buildId)
+      : t('Build ID unavailable');
+}
+
 async function init() {
-  // Build id badge (T0 behavior preserved).
   fetch('/version.json', { cache: 'no-store' })
     .then((response) => (response.ok ? response.json() : null))
     .then((version) => {
-      els.buildId.textContent = version?.buildId
-        ? `build ${version.buildId}`
-        : 'build id unavailable';
+      state.buildId = version?.buildId ?? null;
+      renderBuildId();
     })
     .catch(() => {
-      els.buildId.textContent = 'build id unavailable';
+      state.buildId = null;
+      renderBuildId();
     });
 
   try {
@@ -1966,7 +1992,7 @@ async function init() {
         invalidateSearch();
         resetStudyWorkspace(null);
         els.app.hidden = true;
-        showError('Local storage changed in another tab. Reload this page to continue. Your saved courses are kept.');
+        showError(t('Local storage changed in another tab. Reload this page to continue. Your saved courses are kept.'));
       },
     });
     await refreshCourses();
@@ -1974,7 +2000,10 @@ async function init() {
     await refreshCandidates();
     els.app.hidden = false;
   } catch (error) {
-    showError(error.name === 'BlockedError' ? error.message : `Local storage is unavailable in this browser: ${error.message}`);
+    showError(error.name === 'BlockedError' ? t('Close other LectureShelf tabs, then reload this page.')
+      : `${t('Local storage is unavailable in this browser.')} ${error.message}`);
+  } finally {
+    $('workspace-loading').hidden = true;
   }
 }
 
@@ -2021,6 +2050,14 @@ els.importCourse.addEventListener('change', renderImportDestination);
 els.importName.addEventListener('input', renderImportDestination);
 els.importCancel.addEventListener('click', onCancelImport);
 els.importOpen.addEventListener('click', () => state.importIndex && openCourse(state.importIndex.courseId));
+els.importReviewVersions.addEventListener('click', () => {
+  if (els.importReviewVersions.hidden) return;
+  els.candidates.open = true;
+  els.candidateSummary.focus();
+});
+els.candidates.addEventListener('toggle', () => {
+  els.importReviewVersions.setAttribute('aria-expanded', String(els.candidates.open));
+});
 els.importRetryIndex.addEventListener('click', retryImportIndex);
 els.importRetry.addEventListener('click', () => {
   if (state.importAbort) return;
@@ -2051,6 +2088,8 @@ els.language.addEventListener('change', async () => {
   state.language = els.language.value;
   if (document.documentElement) document.documentElement.lang = state.language;
   for (const [node, copy] of staticCopy) node.textContent = t(copy);
+  renderBuildId();
+  renderCandidates(state.candidates);
   renderTutorContext();
   resetTutor(state.courseId);
   renderCourseChoices();

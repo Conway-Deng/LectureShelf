@@ -211,6 +211,10 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
       removeAttribute(name) { attributes.delete(name); },
       getAttribute(name) { return attributes.get(name); },
       focus() { globalThis.document.activeElement = this; },
+      contains(node) {
+        for (let current = node; current; current = current.parent) if (current === this) return true;
+        return false;
+      },
       addEventListener(name, handler) { this.handlers[name] = handler; },
       replaceChildren() { this.children = []; },
       append(...children) {
@@ -228,6 +232,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
         if (selector !== 'button') throw Error('Unexpected test selector: ' + selector);
         candidateButtons ??= [...String(this.innerHTML ?? '').matchAll(/<button\b([^>]*)>/g)].map(([, attrs]) => {
           const button = element('button');
+          button.parent = this;
           const hash = attrs.match(/\bdata-hash="([^"]+)"/);
           if (hash) button.dataset.hash = hash[1];
           return button;
@@ -261,12 +266,14 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   }
   const languageLabel = element('span');
   languageLabel.textContent = 'Language';
-  const navLabels = [['nav-courses', 'My courses'], ['nav-import', 'Import'], ['nav-study', 'Study Space'], ['nav-progress', 'Progress']];
-  for (const [id, label] of navLabels) {
+  const copyLabels = [['nav-courses', 'My courses'], ['nav-import', 'Import'], ['nav-study', 'Study Space'], ['nav-progress', 'Progress'],
+    ['study-browse-label', 'Browse course materials'], ['build-summary', 'Build and diagnostics'],
+    ['import-review-versions', 'Review pending versions']];
+  for (const [id, label] of copyLabels) {
     get(id).textContent = label;
   }
   globalThis.document = { getElementById: get, createElement: element, body: element(),
-    documentElement: element('html'), querySelectorAll: () => [languageLabel, ...navLabels.map(([id]) => get(id))] };
+    documentElement: element('html'), querySelectorAll: () => [languageLabel, ...copyLabels.map(([id]) => get(id))] };
   get('folder-input').webkitdirectory = true;
   globalThis.selectionTestBackend = backend;
   globalThis.selectionTestKindForFileName = extractApi.kindForFileName;
@@ -908,7 +915,7 @@ test('empty workspace previews metadata, names new courses explicitly and restor
   const [courseCard] = reopened('course-cards').children;
   assert.equal(courseCard.dataset.courseId, course.id);
   assert.equal(courseCard.children[0].textContent, 'Linear Algebra edited');
-  await courseCard.children[1].click();
+  await courseCard.children[1].children[0].click();
   assert.equal(reopened('study-view').hidden, false);
   reopened('nav-progress').focus();
   reopened('nav-progress').click();
@@ -974,7 +981,7 @@ test('Add materials from a course keeps that destination when the selection chan
   const { courseId } = await ensureCourse(backend, 'Chemistry');
   const { get } = await openApp(t, backend);
   const card = get('course-cards').children.find(({ dataset }) => dataset.courseId === courseId);
-  await card.children[1].click();
+  await card.children[1].children[0].click();
   assert.equal(get('course-add-materials').hidden, false);
   get('course-add-materials').click();
   assert.equal(get('import-view').hidden, false);
@@ -1053,29 +1060,31 @@ test('course cards support rename and confirmed removal while preserving the oth
   t.after(() => { delete globalThis.prompt; delete globalThis.confirm; });
 
   const first = (await openApp(t, backend)).get;
-  const manage = () => courseCard(first, courseId).children[2].children;
-  assert.deepEqual(manage().map(({ textContent }) => textContent), ['Manage', 'Rename', 'Delete']);
-  await manage()[1].click();
+  const actions = () => courseCard(first, courseId).children[1].children;
+  assert.deepEqual(actions().map(({ textContent }) => textContent), ['Open course', 'Rename', 'Delete']);
+  assert.equal(actions()[1].getAttribute('aria-label'), 'Rename Algebra');
+  await actions()[1].click();
   assert.equal(first('app-error').hidden, true);
   proposedName = '   ';
-  await manage()[1].click();
+  await actions()[1].click();
   assert.match(first('app-error').textContent, /1 to 255 characters/);
   proposedName = ' Statistics ';
-  await manage()[1].click();
+  await actions()[1].click();
   assert.match(first('app-error').textContent, /already uses the name/);
   proposedName = ' Linear Algebra ';
-  await manage()[1].click();
+  await actions()[1].click();
 
   const { get, downloads } = await openApp(t, backend);
   assert.equal(get('app').dataset.view, 'courses');
   const renamed = courseCard(get, courseId);
   assert.equal(renamed.children[0].textContent, 'Linear Algebra');
-  const remove = renamed.children[2].children[2];
+  const remove = renamed.children[1].children[2];
+  assert.equal(remove.getAttribute('aria-label'), 'Delete Linear Algebra');
   await remove.click();
   assert.match(deletionMessage, /Linear Algebra.*saved materials.*study progress.*original files on disk will be kept/);
   assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['notes.txt']);
 
-  await courseCard(get, otherId).children[1].click();
+  await courseCard(get, otherId).children[1].children[0].click();
   get('nav-import').click();
   const delayed = Promise.withResolvers();
   get('file-input').files = [{ name: 'new.txt', arrayBuffer: () => delayed.promise }];
@@ -1087,7 +1096,7 @@ test('course cards support rename and confirmed removal while preserving the oth
   await remove.click();
   assert.equal(get('course-select').value, otherId);
   assert.equal(courseCard(get, courseId), undefined);
-  await renamed.children[1].click();
+  await renamed.children[1].children[0].click();
   assert.equal(get('app').dataset.view, 'courses');
   delayed.resolve(original.buffer);
   await importing;
@@ -1120,7 +1129,7 @@ test('deleting the last course discards its pending import and extraction', { ti
   chooseDestination(get, courseId);
   const importing = get('import-confirm').click();
   try {
-    await courseCard(get, courseId).children[2].children[2].click();
+    await courseCard(get, courseId).children[1].children[2].click();
     assert.equal(signal.aborted, true);
   } finally {
     heldPage.resolve('Late page text');
@@ -1164,7 +1173,7 @@ test('deleting the active course drops a late Tutor answer and selects the survi
       citations: [{ sourceId: source.id, quote: source.excerpt }],
     }));
   });
-  await courseCard(get, courseId).children[1].click();
+  await courseCard(get, courseId).children[1].children[0].click();
   const event = { preventDefault() {} };
   get('tutor-question').value = 'What is retrieval practice?';
   await get('tutor-preview-form').handlers.submit({ ...event, submitter: { value: 'tutor_answer' } });
@@ -1174,7 +1183,7 @@ test('deleting the active course drops a late Tutor answer and selects the survi
   const signal = await entered.promise;
   try {
     get('nav-courses').click();
-    await courseCard(get, courseId).children[2].children[2].click();
+    await courseCard(get, courseId).children[1].children[2].click();
     assert.equal(signal.aborted, true);
   } finally {
     response.resolve();
@@ -1184,6 +1193,61 @@ test('deleting the active course drops a late Tutor answer and selects the survi
   assert.equal(get('tutor-answer').children.length, 0);
   assert.equal(get('tutor-excerpts').children.length, 0);
   assert.equal(get('tutor-context').textContent, 'Course · Statistics');
+});
+
+test('import review focuses pending versions and keeps their localized count until resolved', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Biology');
+  const names = ['cells.txt', 'plants.txt'];
+  const { imported } = await importFiles(backend, courseId, names.map((name) => ({ name, bytes: bytesOf(`Original ${name}`) })));
+  const { get } = await openApp(t, backend);
+  get('nav-import').click();
+  get('file-input').files = names.map((name) => ({ name, async arrayBuffer() { return bytesOf(`Edited ${name}`).buffer; } }));
+  get('file-input').handlers.change();
+  chooseDestination(get, courseId);
+  await get('import-confirm').click();
+
+  const review = get('import-review-versions');
+  const disclosure = get('candidates');
+  const summary = get('candidate-summary');
+  assert.equal(review.hidden, false);
+  assert.equal(disclosure.open, false);
+  assert.equal(summary.textContent, 'Candidate versions: 2 pending review');
+  review.click();
+  disclosure.handlers.toggle();
+  assert.equal(document.activeElement, summary);
+  assert.equal(disclosure.open, true);
+  assert.equal(review.getAttribute('aria-expanded'), 'true');
+
+  for (const [language, count, browse, diagnostics, build] of [
+    ['ms', 'Versi calon: 2 menunggu semakan', 'Layari bahan kursus', 'Binaan dan diagnostik', 'ID binaan tidak tersedia'],
+    ['zh', '候选版本：2 个待审', '浏览课程资料', '构建与诊断', '构建编号不可用'],
+    ['en', 'Candidate versions: 2 pending review', 'Browse course materials', 'Build and diagnostics', 'Build ID unavailable'],
+  ]) {
+    get('workspace-language').value = language;
+    await get('workspace-language').handlers.change();
+    assert.equal(summary.textContent, count);
+    assert.equal(get('study-browse-label').textContent, browse);
+    assert.equal(get('build-summary').textContent, diagnostics);
+    assert.equal(get('build-id').textContent, build);
+    assert.equal(disclosure.open, true);
+    assert.equal(review.hidden, false);
+  }
+
+  const candidates = get('candidate-list');
+  const keepCurrent = () => candidates.children[0].querySelectorAll('button')[1];
+  keepCurrent().focus();
+  await keepCurrent().click();
+  assert.equal(summary.textContent, 'Candidate versions: 1 pending review');
+  assert.equal(document.activeElement, summary);
+  keepCurrent().focus();
+  await keepCurrent().click();
+  assert.equal(disclosure.hidden, true);
+  assert.equal(review.hidden, true);
+  assert.equal(document.activeElement, get('import-open-course'));
+  const entries = await listCourseEntries(backend, courseId);
+  assert.deepEqual(entries.map(({ activeHash }) => activeHash), imported.map(({ hash }) => hash));
+  assert.ok(entries.every(({ versions }) => versions.length === 2));
 });
 
 test('confirmed imports retry failed extraction and keep the original available', async (t) => {
