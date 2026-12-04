@@ -13,6 +13,11 @@ import { syntheticDocx, wordCode, wordXml } from './fixtures/synthetic-docx.mjs'
 import { imageSlide, leanSource, logicSlide, slideRelationship, slideShape, slideXml, syntheticPptx } from './fixtures/synthetic-pptx.mjs';
 
 const enc = new TextEncoder();
+const workspaceHtml = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+const importCopyLabels = ['choose-files', 'import-formats', 'import-skipped-hint'].map((id) => {
+  const [, label] = workspaceHtml.match(new RegExp(`id="${id}"[^>]* data-copy>([^<]+)<`));
+  return [id, label];
+});
 
 // The study adapter delegates to these live globals so tests can
 // substitute real module functions (course map failure path) and
@@ -271,7 +276,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   languageLabel.textContent = 'Language';
   const copyLabels = [['nav-courses', 'My courses'], ['nav-import', 'Import'], ['nav-study', 'Study Space'], ['nav-progress', 'Progress'],
     ['study-browse-label', 'Browse course materials'], ['build-summary', 'Build and diagnostics'],
-    ['import-review-versions', 'Review pending versions']];
+    ['import-review-versions', 'Review pending versions'], ...importCopyLabels];
   for (const [id, label] of copyLabels) {
     get(id).textContent = label;
   }
@@ -793,10 +798,8 @@ test('picker, drop and folder queues read only after confirmation and preserve r
   const confirm = get('import-confirm');
   const cancel = get('import-cancel');
   const retry = get('import-retry');
-  const rows = () => {
-    const [, preview, details] = get('pending-files').children;
-    return [...(preview?.children ?? []), ...(details?.children[1]?.children ?? [])].map(({ textContent }) => textContent);
-  };
+  const rows = () => [...get('pending-file-preview').children, ...get('pending-file-rows').children]
+    .map(({ textContent }) => textContent);
   let reads = 0;
   function file(name, read = async () => bytes) {
     return { name, arrayBuffer() { reads++; return read(); } };
@@ -864,6 +867,87 @@ test('picker, drop and folder queues read only after confirmation and preserve r
   assert.equal(reads, 5);
   assert.deepEqual(await listCourseEntries(backend, otherCourse), []);
   assert.deepEqual((await listCourseEntries(backend, courseId)).map(({ fileName }) => fileName), ['flaky.txt', 'latest.txt']);
+});
+
+test('import review groups mixed and skipped selections, resets details on reselection and leads to Study Space', async (t) => {
+  const backend = await createBackend();
+  const { get } = await openApp(t, backend);
+  const input = get('file-input');
+  const confirm = get('import-confirm');
+  const details = get('pending-file-details');
+  const count = get('pending-file-count');
+  const hint = get('import-skipped-hint');
+  let reads = 0;
+  const file = (name) => ({ name, arrayBuffer: async () => { reads++; return SAMPLE_MD().buffer; } });
+  const select = (...files) => {
+    input.files = files;
+    input.handlers.change();
+  };
+
+  get('add-materials').click();
+  assert.equal(get('course-sidebar').hidden, true);
+  assert.equal(get('nav-import').getAttribute('aria-current'), 'page');
+  assert.equal(document.activeElement, get('import-heading'));
+  assert.match(workspaceHtml, /id="file-input"[^>]+accept="\.pdf,\.docx,\.pptx,\.txt,\.md,\.markdown,\.lean"/);
+
+  select(file('original.md'), file('worksheet.doc'));
+  assert.equal(count.textContent, '1 supported · 1 skipped');
+  assert.equal(hint.hidden, true);
+  assert.equal(get('pending-file-preview').hidden, false);
+  assert.equal(details.hidden, false);
+  assert.equal(details.open, false);
+  assert.equal(confirm.hidden, false);
+  assert.equal(confirm.textContent, 'Confirm and index');
+  assert.equal(get('choose-files').className, 'secondary');
+  details.open = true;
+
+  select(file('worksheet.doc'), file('outline.ppt'));
+  assert.equal(count.textContent, '0 supported · 2 skipped');
+  assert.equal(hint.hidden, false);
+  assert.equal(get('pending-file-preview').hidden, true);
+  assert.equal(get('pending-file-preview').children.length, 0);
+  assert.equal(get('pending-file-rows').children.length, 2);
+  assert.equal(details.open, false);
+  assert.equal(get('import-destination').hidden, true);
+  assert.equal(confirm.hidden, true);
+  assert.equal(get('choose-files').className, 'primary');
+  let pickerOpened = false;
+  input.handlers.click = () => { pickerOpened = true; };
+  get('choose-files').click();
+  assert.equal(pickerOpened, true);
+  assert.equal(reads, 0);
+  assert.deepEqual(await listCourses(backend), []);
+
+  details.open = true;
+  for (const [language, grouped, heading, recovery, picker] of [
+    ['ms', '0 disokong · 2 dilangkau', 'Fail yang dilangkau (2)', /^Pilih fail lain/, 'Pilih fail'],
+    ['zh', '支持 0 个文件 · 跳过 2 个', '跳过的文件（2）', /^请选择其他文件/, '选择文件'],
+    ['en', '0 supported · 2 skipped', 'Skipped files (2)', /^Choose different files/, 'Choose files'],
+  ]) {
+    get('workspace-language').value = language;
+    await get('workspace-language').handlers.change();
+    assert.equal(count.textContent, grouped);
+    assert.equal(get('pending-file-summary').textContent, heading);
+    assert.match(hint.textContent, recovery);
+    assert.ok(['PDF', 'DOCX', 'PPTX'].every((format) => hint.textContent.includes(format)));
+    assert.equal(get('choose-files').textContent, picker);
+    assert.ok(['.docx', '.pptx', '.md', '.markdown', '.lean'].every((suffix) => get('import-formats').textContent.includes(suffix)));
+    assert.equal(details.open, true);
+  }
+
+  select(file('replacement.md'), file('outline.ppt'));
+  assert.equal(details.open, false);
+  assert.equal(hint.hidden, true);
+  assert.equal(reads, 0);
+  chooseDestination(get, null, 'Synthetic study course');
+  await confirm.click();
+  assert.equal(reads, 1);
+  assert.equal(get('import-open-course').textContent, 'Continue studying');
+  await get('import-open-course').click();
+  assert.equal(get('study-view').hidden, false);
+  assert.equal(get('course-sidebar').hidden, false);
+  assert.equal(get('nav-study').getAttribute('aria-current'), 'page');
+  assert.equal(document.activeElement, get('nav-study'));
 });
 
 test('Word imports through picker, drop and folder after consent, then opens and downloads an old cited paragraph', async (t) => {
@@ -950,9 +1034,6 @@ test('mixed Office and Lean imports restore literal search and open the cited Po
     parts: [['ppt/slides/slide2.xml', imageSlide]] });
   const reads = [];
   const file = (name, data = original) => ({ name, size: data.length, async arrayBuffer() { reads.push(name); return data.buffer; } });
-  const markup = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
-  for (const extension of ['pptx', 'lean']) assert.match(markup, new RegExp(`id="file-input"[^>]+accept="[^"]*\\.${extension}[,"]`));
-  assert.match(markup, /Legacy DOC and PPT files are unsupported/);
   async function consent() {
     chooseDestination(get, courseId);
     await get('import-confirm').click();
@@ -966,7 +1047,7 @@ test('mixed Office and Lean imports restore literal search and open the cited Po
     files: [file('invalid.PPTX', bytesOf('bad archive')), file('diagram.pptx', imageOnly), file('legacy.ppt'), file('legacy.doc')],
   } });
   assert.deepEqual(reads, ['lecture.pptx', 'Lab.docx']);
-  assert.match(get('pending-files').children[0].textContent, /2 supported · 2 skipped/);
+  assert.match(get('pending-file-count').textContent, /2 supported · 2 skipped/);
   await consent();
   assert.deepEqual(reads, ['lecture.pptx', 'Lab.docx', 'invalid.PPTX', 'diagram.pptx']);
   const issues = get('import-index-issues').children.map(({ textContent }) => textContent);
@@ -1041,7 +1122,7 @@ test('empty workspace previews metadata, names new courses explicitly and restor
   input.handlers.change();
   assert.equal(get('import-name').value, 'Untitled course');
   assert.equal(get('import-confirm').textContent, 'Confirm and index');
-  assert.match(get('pending-files').children[0].textContent, /1 supported · 0 skipped/);
+  assert.match(get('pending-file-count').textContent, /1 supported · 0 skipped/);
   folder.files = [file('Linear Algebra - Week 1.md', 'Math cohort/week1/notes.md', true)];
   folder.handlers.change();
   assert.equal(get('import-name').value, 'Math cohort');
@@ -1152,7 +1233,7 @@ test('Add materials from a course keeps that destination when the selection chan
   input.handlers.change();
   assert.equal(get('import-course').value, courseId);
   assert.equal(get('import-name-label').hidden, true);
-  assert.match(get('pending-files').children[1].children[0].textContent, /bonds\.txt/);
+  assert.match(get('pending-file-preview').children[0].textContent, /bonds\.txt/);
   assert.equal(reads, 0);
   await get('import-confirm').click();
   assert.equal(reads, 1);

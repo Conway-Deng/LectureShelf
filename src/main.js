@@ -59,6 +59,12 @@ const els = {
   folderInput: $('folder-input'),
   importDrop: $('import-drop'),
   pendingFiles: $('pending-files'),
+  pendingFileCount: $('pending-file-count'),
+  importSkippedHint: $('import-skipped-hint'),
+  pendingFilePreview: $('pending-file-preview'),
+  pendingFileDetails: $('pending-file-details'),
+  pendingFileSummary: $('pending-file-summary'),
+  pendingFileRows: $('pending-file-rows'),
   importConfirm: $('import-confirm'),
   importCancel: $('import-cancel'),
   importRetry: $('import-retry'),
@@ -204,7 +210,7 @@ function clearError() {
 
 function showView(view) {
   els.app.dataset.view = view;
-  $('course-sidebar').hidden = view === 'courses';
+  $('course-sidebar').hidden = view === 'courses' || view === 'import';
   for (const [name, { button, panel }] of Object.entries(views)) {
     panel.hidden = name !== view;
     if (name === view) button.setAttribute('aria-current', 'page');
@@ -1635,28 +1641,27 @@ function renderImportDestination() {
 
 function renderPending() {
   renderImportDestination();
-  const wasOpen = els.pendingFiles.children[2]?.open;
-  els.pendingFiles.replaceChildren();
-  els.pendingFiles.hidden = state.pending.length === 0;
-  if (!state.pending.length) return;
-  const skipped = state.pending.filter(({ status }) => isSkippedImport(status));
+  const total = state.pending.length;
+  const skipped = state.pending.filter(({ status }) => isSkippedImport(status)).length;
+  const allSkipped = total > 0 && total === skipped;
   const preview = state.pending.filter(({ status }) => !isSkippedImport(status) && !canRetryImport({ status })).slice(0, 5);
   const previewed = new Set(preview);
   const details = state.pending.filter((item) => !previewed.has(item));
-  const rows = (items) => {
-    const list = document.createElement('ul');
-    for (const { label, status, size } of items) {
+  els.pendingFiles.hidden = total === 0;
+  const count = total ? t('{files} supported · {skipped} skipped')
+    .replace('{files}', total - skipped).replace('{skipped}', skipped) : '';
+  if (els.pendingFileCount.textContent !== count) els.pendingFileCount.textContent = count;
+  els.importSkippedHint.hidden = !allSkipped;
+  els.pendingFilePreview.hidden = preview.length === 0;
+  els.pendingFileDetails.hidden = details.length === 0;
+  if (!total) els.pendingFileDetails.open = false;
+  els.pendingFileSummary.textContent = t(allSkipped ? 'Skipped files ({count})' : 'More files and issues ({count})')
+    .replace('{count}', details.length);
+  for (const [list, files] of [[els.pendingFilePreview, preview], [els.pendingFileRows, details]]) {
+    list.replaceChildren();
+    for (const { label, status, size } of files) {
       list.append(studyText('li', `${label} · ${fmtBytes(size)} · ${t(importStates[status])}`));
     }
-    return list;
-  };
-  els.pendingFiles.append(studyText('p', t('{files} supported · {skipped} skipped')
-    .replace('{files}', state.pending.length - skipped.length).replace('{skipped}', skipped.length)), rows(preview));
-  if (details.length) {
-    const disclosure = document.createElement('details');
-    disclosure.open = Boolean(wasOpen);
-    disclosure.append(studyText('summary', t('More files and issues ({count})').replace('{count}', details.length)), rows(details));
-    els.pendingFiles.append(disclosure);
   }
 }
 
@@ -1682,6 +1687,7 @@ function clearImportIndex() {
 function queueFiles(files) {
   if (!state.backend || state.importAbort || !files?.length) return;
   const completed = hasCompletedImport();
+  els.pendingFileDetails.open = false;
   clearError();
   setStatus('');
   clearImportIndex();
