@@ -10,6 +10,7 @@
   <main class="shell">
     <header class="workspace-header">
       <h1>LectureShelf</h1>
+      <button id="course-tour-help" class="secondary" type="button" hidden>Quick tour</button>
       <label for="workspace-language">
         <span data-copy>Language</span>
         <select id="workspace-language">
@@ -241,18 +242,35 @@
 
     <p id="app-error" class="error" role="alert" hidden></p>
 
-    <section class="samples">
-      <h2 data-copy>Public samples</h2>
+    <details class="samples">
+      <summary data-copy>Public samples</summary>
       <ul>
         <li><a href="/samples/structured-revision-notes.md">Field Notes on Structured Revision (Markdown)</a></li>
         <li><a href="/samples/structured-revision-notes.txt">Field Notes on Structured Revision (plain text)</a></li>
       </ul>
-    </section>
+    </details>
     <details id="build-details" class="build-details">
       <summary id="build-summary" data-copy>Build and diagnostics</summary>
       <p id="build-id" class="build-id">Loading build ID…</p>
     </details>
   </main>
+  <dialog class="course-tour" id="course-tour" aria-labelledby="course-tour-title" aria-describedby="course-tour-body">
+    <div class="course-tour-content">
+      <header class="course-tour-meta">
+        <span>LectureShelf</span>
+        <span id="course-tour-count"></span>
+      </header>
+      <progress id="course-tour-progress" max="4" value="1" aria-labelledby="course-tour-title"></progress>
+      <h2 id="course-tour-title" tabindex="-1"></h2>
+      <p id="course-tour-body"></p>
+      <div class="course-tour-actions">
+        <button class="secondary" type="button" id="course-tour-skip">Skip</button>
+        <button class="secondary" type="button" id="course-tour-back">Back</button>
+        <button class="primary" type="button" id="course-tour-next" autofocus>Next</button>
+      </div>
+    </div>
+  </dialog>
   <script type="module" src="/assets/main.js"></script>
+  <script type="module" src="/assets/shelf-onboarding.mjs"></script>
 </body>
 </html>
