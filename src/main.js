@@ -42,6 +42,7 @@ import { appendAttempt, buildCourseMap, confirmAttempt, listAttempts, studyProgr
 import { setupTutor } from './shelf-tutor-ui.mjs';
 import { TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
 import { workspaceText } from './shelf-workspace-language.mjs';
+import { createOrganizationPanel } from './shelf-organization-ui.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -112,6 +113,7 @@ const els = {
   studyMaterialEmpty: $('study-material-empty'),
   studyFileList: $('study-file-list'),
   studyTopicList: $('study-topic-list'),
+  organizationPreviewRoot: $('organization-preview-root'),
   studyTopicsEmpty: $('study-topics-empty'),
   studyCoverage: $('study-coverage'),
   studyPractice: $('study-practice'),
@@ -160,6 +162,7 @@ const state = {
   readerTarget: null,
   workspaceCourse: null,
   courseMap: null,
+  organizationState: null,
   fileButtons: new Map(),
   topicButtons: new Map(),
   // The UI queues active versions by material, and extraction serializes writes.
@@ -487,6 +490,49 @@ function appendReferenceActions(item, ref, anchor, isCurrent, { openLabel = 'Ope
   item.append(open, original);
 }
 
+// Organization preview panel (V5-03A). Front-end only: V5-03 will call
+// setOrganizationState with an in-memory state of the documented shape.
+// The panel keeps rendering course-scoped and source-checked, so the local
+// Teacher materials, Topics and study plan views stay available by default.
+function isActiveOrganizationSource(ref) {
+  return state.courseId === ref.courseId && state.courseMap?.courseId === ref.courseId
+    && state.courseMap.files.some(({ fileName, hash }) => fileName === ref.fileName && hash === ref.hash);
+}
+
+const organizationPanel = createOrganizationPanel({
+  language: () => state.language,
+  t: (copy, language) => workspaceText(copy, language),
+  openSource: (ref, isCurrent) => onOpenReference(ref, null, isCurrent),
+  isActiveFile: isActiveOrganizationSource,
+  async canOpenSource(ref) {
+    const backend = state.backend;
+    if (!await resolveSourceRef(backend, ref) || !isActiveOrganizationSource(ref)) return false;
+    // The persisted active version can change before the course map refreshes.
+    const entries = await listCourseEntries(backend, ref.courseId);
+    return backend === state.backend && isActiveOrganizationSource(ref)
+      && entries.some(({ fileName, activeHash }) => fileName === ref.fileName && activeHash === ref.hash);
+  },
+  getActiveCourseId: () => state.courseId,
+});
+
+function setOrganizationState(input) {
+  state.organizationState = input ?? null;
+  renderOrganizationPreview();
+}
+
+let organizationPanelMounted = false;
+
+function renderOrganizationPreview() {
+  const root = els.organizationPreviewRoot;
+  if (!root) return;
+  if (!organizationPanelMounted) {
+    root.replaceChildren(organizationPanel.el);
+    organizationPanelMounted = true;
+  }
+  organizationPanel.render(state.organizationState);
+  root.hidden = organizationPanel.el.hidden;
+}
+
 function setStudyMode(mode) {
   const files = mode === 'files';
   els.studyFiles.setAttribute('aria-pressed', String(files));
@@ -546,6 +592,7 @@ function renderTutorContext() {
 function resetStudyWorkspace(courseId) {
   state.workspaceCourse = courseId;
   state.courseMap = null;
+  setOrganizationState(null);
   state.fileButtons.clear();
   state.topicButtons.clear();
   els.chapterNav.hidden = !courseId;
@@ -894,6 +941,7 @@ async function refreshStudyPlan(courseId) {
     }
     if (previous?.chapters !== map.chapters) renderStudyTopics(map);
     renderStudyFiles();
+    renderOrganizationPreview();
     // Read the current drafts before any input box is replaced; each
     // rendered step below restores its own draft (renderStudyStep).
     collectStudyDrafts('plan');
@@ -926,6 +974,7 @@ async function refreshStudyPlan(courseId) {
       els.localChapters.replaceChildren();
       renderStudyFiles();
       els.studyTopicsEmpty.hidden = false;
+      renderOrganizationPreview();
       els.studyCoverage.textContent = 'Course coverage is unavailable.';
       els.studyStatus.textContent = `Could not load study plan. ${error.message}`;
     }
@@ -2237,6 +2286,7 @@ els.language.addEventListener('change', async () => {
   renderCandidates(state.candidates);
   renderTutorContext();
   resetTutor(state.courseId);
+  renderOrganizationPreview();
   renderCourseChoices();
   if (!state.backend) return;
   try {
