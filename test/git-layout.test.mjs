@@ -326,7 +326,7 @@ test('the real repository resolves and matches an independent disk cross-check',
   console.log(`real repo: ${JSON.stringify(resolved)} (git binary cross-check: ${gitChecked ? 'done' : 'unavailable, EPERM'})`);
 });
 
-test('original public samples are published and linked from the entry', () => {
+test('original fixtures remain published without cluttering the learner entry', () => {
   const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
   const samples = ['structured-revision-notes.md', 'structured-revision-notes.txt'];
   for (const sample of samples) {
@@ -334,7 +334,7 @@ test('original public samples are published and linked from the entry', () => {
     assert.ok(fs.existsSync(samplePath), `${sample} must exist`);
     const text = fs.readFileSync(samplePath, 'utf8');
     assert.ok(text.length > 100, `${sample} should be a real sample, not a stub`);
-    assert.match(html, new RegExp(`href="/samples/${sample.replace(/\./g, String.raw`\.`)}"`), `entry must link ${sample}`);
+    assert.doesNotMatch(html, new RegExp(`href="/samples/${sample.replace(/\./g, String.raw`\.`)}"`), `learner entry must not link ${sample}`);
   }
   // Samples must be inside the published public tree, so the dist-only
   // Wrangler config publishes them without extra rules.

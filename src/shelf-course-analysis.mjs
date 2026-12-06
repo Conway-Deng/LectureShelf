@@ -42,6 +42,16 @@ export async function requestCourseAnalysis(draft, invite, { fetcher = globalThi
     courseId, materialRevision, language, sources,
     consent: { accepted: true, courseId, materialRevision, sourceIds: sources.map(source => source.id) } });
   if (!input) return { status: 'error' };
+  const response = await openOrganizationRequest(input, invite, { fetcher, signal });
+  if (response.status !== 'ready') return response;
+  const result = parseOrganizationResult(response.value, input);
+  if (!result) return { status: 'error' };
+  return { status: 'ready', courseId, materialRevision, language, suggestedTitle: result.suggestedTitle?.text,
+    sampleCount: sources.length,
+    topics: result.topics.map(({ text, evidence }) => ({ title: text, ref: references.get(evidence.sourceId) })) };
+}
+
+export async function openOrganizationRequest(input, invite, { fetcher = globalThis.fetch, signal } = {}) {
   const headers = { 'Content-Type': 'application/json', 'X-Tutor-Invite': invite };
   const send = (path, body, extra) => fetcher(path, { method: 'POST', headers: { ...headers, ...extra },
     cache: 'no-store', redirect: 'error', credentials: 'same-origin', signal, body });
@@ -53,10 +63,9 @@ export async function requestCourseAnalysis(draft, invite, { fetcher = globalThi
   const { grant } = await approval.json();
   if (typeof grant !== 'string' || !grant) return { status: 'error' };
   const response = await send(ORGANIZATION_API, body, { [ORGANIZATION_GRANT_HEADER]: grant });
-  if (!response.ok) return { status: 'error' };
-  const result = parseOrganizationResult(await response.json(), input);
-  if (!result) return { status: 'error' };
-  return { status: 'ready', courseId, materialRevision, language, suggestedTitle: result.suggestedTitle?.text,
-    sampleCount: sources.length,
-    topics: result.topics.map(({ text, evidence }) => ({ title: text, ref: references.get(evidence.sourceId) })) };
+  if (!response.ok) {
+    const reason = await response.json().then(value => value.reason, () => undefined);
+    return { status: 'error', reason };
+  }
+  return { status: 'ready', value: await response.json() };
 }

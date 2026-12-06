@@ -1,4 +1,5 @@
 import { parseOrganizationResult, resolveDeclaredTitle } from '../src/shelf-organization-contract.mjs';
+import { lessonProviderResult } from '../src/shelf-lesson-contract.mjs';
 import { readBoundedJson } from './bounded-json.mjs';
 import { ILMU_MODEL, ILMU_URL } from './ilmu-mock.mjs';
 
@@ -47,6 +48,10 @@ export async function runOrganization(prepared, input, key, transport = (url, in
         || message.annotations?.length || wire.web_search != null) return { reason: 'invalid_response' };
     try {
       const content = JSON.parse(message.content);
+      if (input.study) {
+        const studied = lessonProviderResult(content, input);
+        return studied ? { result: studied, tokens: measuredTokens(wire.usage, prepared.inputTokens) } : { reason: 'invalid_response' };
+      }
       if (typeof content?.suggestedTitle === 'string') {
         const title = resolveDeclaredTitle(content.suggestedTitle, input.sources);
         if (!title) return { reason: 'invalid_response' };

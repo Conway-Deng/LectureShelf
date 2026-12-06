@@ -58,6 +58,11 @@
           <ul id="study-file-list" class="chapters"></ul>
         </div>
         <div id="study-topic-list" hidden>
+          <button id="lesson-outline-start" type="button" data-copy>Generate AI outline</button>
+          <p id="lesson-outline-status" role="status" class="status"></p>
+          <ol id="lesson-outline" class="lesson-outline"></ol>
+          <details class="lesson-legacy">
+            <summary data-copy>Extra local study tools</summary>
           <div class="course-analysis-controls">
             <div class="course-analysis-header">
               <label for="course-analysis-invite" data-copy>Local access code</label>
@@ -75,6 +80,7 @@
           <h3 data-copy>Mock outline</h3>
           <ul id="mock-chapters" class="chapters"></ul>
         </div>
+          </details>
         </div>
         <button id="open-tutor" class="secondary mobile-tutor-open" type="button" data-copy>Open course Tutor</button>
       </nav>
@@ -154,6 +160,19 @@
 
       <div id="study-view" class="workspace-column" hidden>
       <button id="course-add-materials" type="button" class="primary" hidden data-copy>Add materials</button>
+      <section id="lesson-coach" class="card lesson-coach" aria-labelledby="lesson-title" hidden>
+        <h2 id="lesson-title" tabindex="-1" data-copy>Study a lesson</h2>
+        <p id="lesson-intro" class="hint" data-copy>Choose a material or lesson from the left.</p>
+        <div class="lesson-actions">
+          <button id="lesson-run" type="button" hidden data-copy>Analyze this material</button>
+          <button id="lesson-original" type="button" class="secondary" hidden data-copy>Open original</button>
+        </div>
+        <p id="lesson-status" class="status" role="status"></p>
+        <ol id="lesson-topics" class="lesson-topic-list"></ol>
+        <div id="lesson-detail" class="lesson-detail"></div>
+        <h3 id="lesson-quiz-title" hidden data-copy>Quick quiz</h3>
+        <ol id="lesson-quiz" class="lesson-quiz"></ol>
+      </section>
       <p id="study-empty" class="card" data-copy>Import and index materials to study with sources.</p>
       <section id="original-reader" class="card original-reader" aria-labelledby="original-heading" hidden>
         <h2 id="original-heading" tabindex="-1"></h2>
@@ -205,6 +224,9 @@
       </div>
       <section id="progress-view" class="card" aria-labelledby="progress-heading" hidden>
         <h2 id="progress-heading" data-copy>Progress</h2>
+        <div id="lesson-progress"></div>
+        <details class="lesson-history">
+        <summary data-copy>Previous local practice</summary>
         <p id="progress-summary" role="status"></p>
         <p class="hint" data-copy>Self-assessed progress. Mastery unassessed.</p>
         <div id="progress-next"></div>
@@ -213,8 +235,21 @@
         <h3 data-copy>Answer history</h3>
         <p id="study-history-status" class="status" role="status" data-copy>Saved answers will appear here.</p>
         <ol id="study-history" class="study-history"></ol>
+        </details>
       </section>
       </div>
+
+      <details id="lesson-bot" class="card lesson-bot" hidden>
+        <summary><span aria-hidden="true" class="lesson-avatar">🦉</span><span data-copy>Study assistant</span></summary>
+        <p class="hint" data-copy>Hi! Ask me about the lesson or topic you are studying.</p>
+        <p class="lesson-bot-context" id="lesson-bot-context" aria-live="polite"></p>
+        <label><span data-copy>Local access code</span><input id="lesson-bot-access" type="password" autocomplete="off" maxlength="128"></label>
+        <form id="lesson-bot-form" class="search-form">
+          <label><span data-copy>Your question</span><textarea id="lesson-bot-question" rows="3" maxlength="300" required></textarea></label>
+          <button type="submit" data-copy>Ask assistant</button>
+        </form>
+        <div id="lesson-bot-answer" aria-live="polite"></div>
+      </details>
 
       <details id="tutor-panel" class="card tutor-drawer" hidden open>
         <summary><span id="tutor-heading" data-copy>Course Tutor</span><span id="tutor-mock-label" class="mock-label" data-copy>Local mock</span></summary>
@@ -253,13 +288,6 @@
 
     <p id="app-error" class="error" role="alert" hidden></p>
 
-    <details class="samples">
-      <summary data-copy>Public samples</summary>
-      <ul>
-        <li><a href="/samples/structured-revision-notes.md">Field Notes on Structured Revision (Markdown)</a></li>
-        <li><a href="/samples/structured-revision-notes.txt">Field Notes on Structured Revision (plain text)</a></li>
-      </ul>
-    </details>
     <details id="build-details" class="build-details">
       <summary id="build-summary" data-copy>Build and diagnostics</summary>
       <p id="build-id" class="build-id">Loading build ID…</p>

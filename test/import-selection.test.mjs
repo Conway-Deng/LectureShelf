@@ -349,6 +349,49 @@ function chooseDestination(get, courseId, name = '') {
   get('import-course').handlers.change();
 }
 
+test('choosing a file shows a cited AI lesson, quiz and progress by learned topic', async (t) => {
+  const backend = await createBackend();
+  const { courseId } = await ensureCourse(backend, 'Formal reasoning');
+  const material = 'Lecture 1.txt';
+  const quote = 'Conjunction requires both operands to be true.';
+  const { imported: [{ hash }] } = await importFiles(backend, courseId, [{ name: material, bytes: bytesOf(quote) }]);
+  await realExtractDocument(backend, courseId, material, hash);
+  globalThis.confirm = () => true;
+  t.after(() => { delete globalThis.confirm; });
+  const requests = [];
+  const { get } = await openApp(t, backend, async (url, request) => {
+    if (url === '/api/course-organization/readiness') return Response.json({ status: 'ready' });
+    if (url === '/api/course-organization/consent') return Response.json({ grant: crypto.randomUUID() });
+    if (url !== '/api/course-organization') return new Response(null, { status: 404 });
+    const input = JSON.parse(request.body);
+    requests.push(input.study);
+    const { schema, requestId, courseId, materialRevision, language } = input;
+    const evidence = { sourceId: 's1', quote };
+    const asking = input.study.operation === 'ask';
+    return Response.json({ schema, requestId, courseId, materialRevision, language, title: asking ? '' : 'Understanding conjunction',
+      topics: asking ? [] : [{ title: 'Both operands', explanation: 'Test the left and right propositions individually.', evidence }],
+      quiz: asking ? [] : [{ question: 'How many operands must be true?', options: ['Both', 'One', 'None'], correct: 0,
+        explanation: 'Both are required.', evidence }], answer: asking ? 'Check both propositions.' : '', evidence: asking ? [evidence] : [] });
+  });
+  await courseCard(get, courseId).children[1].children[0].click();
+  await get('study-file-list').children[0].children[0].click();
+  assert.equal(get('lesson-title').textContent, material);
+  assert.equal(get('original-reader').hidden, true);
+  get('lesson-bot-access').value = crypto.randomUUID();
+  await get('lesson-run').click();
+  assert.equal(get('lesson-title').textContent, 'Understanding conjunction');
+  assert.match(get('lesson-detail').children[1].textContent, /individually/u);
+  await get('lesson-detail').children.at(-1).click();
+  const quiz = get('lesson-quiz').children[0];
+  await quiz.children[1].children[0].click();
+  assert.match(quiz.children[2].textContent, /Correct/u);
+  assert.match(get('lesson-progress').children[0].textContent, /1\/1 AI topics studied/u);
+  get('lesson-bot-question').value = 'How should I check it?';
+  await get('lesson-bot-form').handlers.submit({ preventDefault() {} });
+  assert.equal(requests[1].topic, 'Both operands');
+  assert.match(get('lesson-bot-answer').children[1].textContent, /Check both propositions/u);
+});
+
 // Release the backend lock before delaying the result delivered to the UI.
 function holdNextResult(t, backend) {
   const ready = Promise.withResolvers();
@@ -2238,7 +2281,7 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   };
   const files = get('study-file-list').children;
   get('tutor-question').value = 'What is retrieval practice?';
-  await files[0].children[0].click();
+  await files[0].children.at(-2).click();
   assert.match(context.textContent, /^File · Week 1 recall\.pdf/);
   assert.equal(get('tutor-explain').hidden, false);
   const controls = get('original-controls').children;
@@ -2283,7 +2326,7 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   assert.match(context.textContent, /Page 2$/);
   assert.equal(sendForm.hidden, true);
 
-  await files[1].children[0].click();
+  await files[1].children.at(-2).click();
   await preview();
   assert.match(excerpts.children[1].textContent, /Line 1\b.*checks recall/);
   await get('original-controls').children[2].click();
@@ -2355,7 +2398,7 @@ test('Study Space switches between partial files, exact original locations and a
   assert.deepEqual(fileList.children.map((row) => row.children[0].textContent), [notes, slides]);
   assert.match(get('study-coverage').textContent, /Partial coverage.*1\/2/);
   assert.match(fileList.children[1].children[1].textContent, /Partial coverage.*1\/2/);
-  const firstOpen = fileList.children[1].children[0].click();
+  const firstOpen = fileList.children[1].children.at(-2).click();
   const firstSignal = await firstPage.promise;
   await get('original-controls').children[2].click();
   assert.equal(firstSignal.aborted, true);

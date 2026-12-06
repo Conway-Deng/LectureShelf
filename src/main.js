@@ -44,6 +44,7 @@ import { TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
 import { workspaceText } from './shelf-workspace-language.mjs';
 import { createOrganizationPanel } from './shelf-organization-ui.mjs';
 import { courseAnalysisDraft, requestCourseAnalysis } from './shelf-course-analysis.mjs';
+import { createLessonWorkspace } from './shelf-lesson-workspace.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -225,6 +226,18 @@ function clearError() {
   els.appError.hidden = true;
 }
 
+const lessonWorkspace = createLessonWorkspace({
+  getScope: () => ({ courseId: state.courseId, courseName: state.courses.find(({ id }) => id === state.courseId)?.name,
+    language: state.language, map: state.courseMap, view: els.app.dataset.view }),
+  loadPages: ({ courseId, fileName, hash }) => listExtractedPages(state.backend, courseId, fileName, hash),
+  openSource: (ref, isCurrent) => onOpenReference(ref, null, isCurrent),
+  openOriginal,
+  onProgress: () => lessonWorkspace.renderProgress(),
+  onSelection: markStudySelection,
+  t,
+  locationText,
+});
+
 function showView(view) {
   els.app.dataset.view = view;
   $('course-sidebar').hidden = view === 'courses' || view === 'import';
@@ -234,6 +247,9 @@ function showView(view) {
     else button.removeAttribute('aria-current');
   }
   renderImportIndex();
+  lessonWorkspace.render();
+  if (view === 'study') lessonWorkspace.renderOutline();
+  if (view === 'progress') lessonWorkspace.renderProgress();
 }
 
 function courseLabel(course) {
@@ -379,6 +395,7 @@ async function onDeleteCourse(courseId) {
   }
   const wasActive = state.courseId === courseId;
   state.courses = state.courses.filter(({ id }) => id !== courseId);
+  lessonWorkspace.discardCourse(courseId);
   discardCourseWork(courseId);
   renderCourseChoices();
   if (els.app.dataset.view === 'courses') {
@@ -547,7 +564,8 @@ function setStudyMode(mode) {
 function markStudySelection() {
   for (const [fileName, button] of state.fileButtons) {
     const file = state.readerTarget;
-    const selected = file?.fileName === fileName && file.hash === button.dataset.hash;
+    const selected = file ? file.fileName === fileName && file.hash === button.dataset.hash
+      : lessonWorkspace.isSelected(fileName, button.dataset.hash);
     button.setAttribute('aria-current', selected ? 'true' : 'false');
   }
   for (const [id, button] of state.topicButtons) {
@@ -594,6 +612,8 @@ function renderTutorContext() {
 function resetStudyWorkspace(courseId) {
   state.workspaceCourse = courseId;
   state.courseMap = null;
+  lessonWorkspace.reset();
+  lessonWorkspace.renderOutline();
   setOrganizationState(null);
   state.fileButtons.clear();
   state.topicButtons.clear();
@@ -932,6 +952,9 @@ async function refreshStudyPlan(courseId) {
     const map = await buildCourseMap(state.backend, courseId, previous);
     if (!isCurrent()) return;
     state.courseMap = map;
+    lessonWorkspace.render();
+    lessonWorkspace.renderOutline();
+    lessonWorkspace.renderProgress();
     renderCourseAnalysis();
     if (previous && previous.materialRevision !== map.materialRevision) resetTutor(courseId);
     const reader = state.readerTarget;
@@ -1074,7 +1097,12 @@ function renderStudyFiles() {
   for (const file of matches) {
     const item = document.createElement('li');
     const isCurrent = () => state.fileButtons.get(file.fileName) === button && file.courseId === state.courseId;
-    const button = workspaceButton(file.fileName, () => isCurrent() && openOriginal(file));
+    const button = workspaceButton(file.fileName, () => {
+      if (!isCurrent()) return;
+      clearStudySelection();
+      lessonWorkspace.select(file);
+      $('lesson-title').focus?.();
+    });
     button.dataset.hash = file.hash;
     state.fileButtons.set(file.fileName, button);
     const progress = file.total === null ? '' : ` · ${file.committed}/${file.total}`;
@@ -1083,7 +1111,7 @@ function renderStudyFiles() {
       .filter(({ ref }) => ref.fileName === file.fileName && ref.hash === file.hash);
     if (concepts.length) {
       const topics = document.createElement('details');
-      topics.append(studyText('summary', t('Topics in this file')));
+      topics.append(studyText('summary', t('Original headings (optional)')));
       const list = document.createElement('ol');
       for (const { title, ref, from, to, passages } of concepts) {
         const row = document.createElement('li');
@@ -1095,7 +1123,7 @@ function renderStudyFiles() {
     }
     const download = workspaceButton(t('Download original'), () => downloadOriginal(file, file.hash, isCurrent));
     download.setAttribute('aria-label', t('Download original: {file}').replace('{file}', () => file.fileName));
-    item.append(download);
+    item.append(workspaceButton(t('Open original'), () => isCurrent() && openOriginal(file)), download);
     els.studyFileList.append(item);
   }
   markStudySelection();
@@ -2349,7 +2377,7 @@ els.studyTopics.addEventListener('click', () => setStudyMode('topics'));
 $('course-analysis-start').addEventListener('click', analyzeCourse);
 els.studyMaterialQuery.addEventListener('input', renderStudyFiles);
 els.studyMaterialSort.addEventListener('change', renderStudyFiles);
-$('open-tutor').addEventListener('click', focusQuestion);
+$('open-tutor').addEventListener('click', () => lessonWorkspace.focusAssistant());
 els.language.addEventListener('change', async () => {
   if (!TUTOR_LANGUAGES.includes(els.language.value) || els.language.value === state.language) return;
   state.language = els.language.value;

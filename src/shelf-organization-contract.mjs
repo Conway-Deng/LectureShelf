@@ -1,4 +1,5 @@
 import { MAX_EXCERPT, MAX_SOURCES, TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
+import { parseLessonIntent } from './shelf-lesson-contract.mjs';
 
 export const ORGANIZATION_API = '/api/course-organization';
 export const ORGANIZATION_READINESS_API = ORGANIZATION_API + '/readiness';
@@ -52,7 +53,10 @@ export function hasOrganizationConsent(value) {
 }
 
 export function parseOrganizationRequest(value) {
-  if (!fields(value, [...binding, 'issuedAt', 'sources', 'consent']) || value.schema !== 1
+  const withStudy = value && Object.hasOwn(value, 'study');
+  const study = withStudy ? parseLessonIntent(value.study) : null;
+  if (!fields(value, [...binding, 'issuedAt', 'sources', 'consent', ...(withStudy ? ['study'] : [])])
+      || (withStudy && !study) || value.schema !== 1
       || !matches(value.requestId, uuid) || !Number.isSafeInteger(value.issuedAt)
       || !matches(value.courseId, /^[a-zA-Z0-9_-]{1,80}$/u) || !matches(value.materialRevision, hash)
       || !TUTOR_LANGUAGES.includes(value.language) || !Array.isArray(value.sources)
@@ -72,6 +76,7 @@ export function parseOrganizationRequest(value) {
   return {
     schema, requestId, issuedAt, courseId, materialRevision, language, sources,
     consent: { accepted: true, courseId, materialRevision, sourceIds: sources.map(({ id }) => id) },
+    ...(study && { study }),
   };
 }
 
