@@ -41,8 +41,8 @@
         <h2 id="chapter-heading" data-copy>Course materials</h2>
         <div class="study-switch" role="group" aria-labelledby="study-browse-label">
           <span id="study-browse-label" class="visually-hidden" data-copy>Browse course materials</span>
-          <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-materials" data-copy>Teacher materials</button>
-          <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>Topics</button>
+          <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-materials" data-copy>By material</button>
+          <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>AI outline</button>
         </div>
         <p id="study-coverage" class="status" role="status"></p>
         <div id="organization-preview-root" hidden></div>
@@ -58,7 +58,17 @@
           <ul id="study-file-list" class="chapters"></ul>
         </div>
         <div id="study-topic-list" hidden>
-        <h3 data-copy>Provisional topics</h3>
+          <div class="course-analysis-controls">
+            <div class="course-analysis-header">
+              <label for="course-analysis-invite" data-copy>Local access code</label>
+              <input id="course-analysis-invite" type="password" autocomplete="off" maxlength="128">
+            </div>
+            <p class="hint" data-copy>Review the selected excerpts before sending them to AI.</p>
+            <button type="button" id="course-analysis-start" data-copy>Analyze course</button>
+            <p id="course-analysis-status" role="status" class="status"></p>
+            <ol id="course-analysis-result" class="chapters"></ol>
+          </div>
+        <h3 data-copy>Local topics</h3>
         <p id="study-topics-empty" data-copy>Index materials to see local chapters and concepts.</p>
         <ul id="local-chapters" class="chapters"></ul>
         <div id="mock-chapters-group" hidden>

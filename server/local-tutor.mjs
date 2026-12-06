@@ -4,11 +4,12 @@ import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createDistServer } from '../scripts/serve-dist.mjs';
+import { ORGANIZATION_API, ORGANIZATION_CONSENT_API, ORGANIZATION_READINESS_API } from '../src/shelf-organization-contract.mjs';
 import { TUTOR_API } from '../src/shelf-tutor-contract.mjs';
 import worker, { TutorLedger } from '../worker/index.mjs';
 
 // Reuse the Worker admission, adapter and quota ledger with process-local SQLite.
-export function createLocalTutorServer({ invite, scenario, root, databasePath, transport } = {}) {
+export function createLocalTutorServer({ invite, scenario, root, databasePath, transport, organizationTransport, organizationMode, organizationKey } = {}) {
   if (typeof invite !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/u.test(invite)) {
     throw new Error('Set TUTOR_MOCK_INVITE to a generated local invite.');
   }
@@ -37,7 +38,14 @@ export function createLocalTutorServer({ invite, scenario, root, databasePath, t
     },
   };
   const env = { TUTOR_MODE: 'local_mock', TUTOR_MOCK_INVITE: invite, TUTOR_MOCK_SCENARIO: scenario };
-  const ledger = new TutorLedger({ storage }, env, transport);
+  if (typeof organizationTransport === 'function') {
+    env.COURSE_ORGANIZATION_MODE = 'flash';
+    Reflect.set(env, 'ILMU_PRODUCT_API_KEY', crypto.randomUUID());
+  } else if (organizationMode === 'flash' && organizationKey) {
+    env.COURSE_ORGANIZATION_MODE = 'flash';
+    Reflect.set(env, 'ILMU_PRODUCT_API_KEY', organizationKey);
+  }
+  const ledger = new TutorLedger({ storage }, env, transport, organizationTransport);
   const stub = { fetch: (url, init) => ledger.fetch(new Request(url, init)) };
   env.TUTOR_LEDGER = { idFromName: (name) => name, get: () => stub };
 
@@ -47,13 +55,14 @@ export function createLocalTutorServer({ invite, scenario, root, databasePath, t
       response.writeHead(403, { 'Cache-Control': 'no-store' }).end();
       return;
     }
-    if (request.url?.split('?')[0] !== TUTOR_API) {
+    const path = request.url?.split('?')[0];
+    if (![TUTOR_API, ORGANIZATION_API, ORGANIZATION_CONSENT_API, ORGANIZATION_READINESS_API].includes(path)) {
       dist.emit('request', request, response);
       return;
     }
     const hasBody = request.method === 'POST';
     try {
-      const result = await worker.fetch(new Request(`http://${host}${TUTOR_API}`, {
+      const result = await worker.fetch(new Request(`http://${host}${path}`, {
         method: request.method,
         headers: request.headers,
         ...(hasBody ? { body: Readable.toWeb(request), duplex: 'half' } : {}),
@@ -74,7 +83,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const server = createLocalTutorServer({
     invite: process.env.TUTOR_MOCK_INVITE,
     scenario: process.env.TUTOR_MOCK_SCENARIO,
+    organizationMode: process.env.COURSE_ORGANIZATION_MODE,
+    organizationKey: Reflect.get(process.env, 'ILMU_PRODUCT_API_KEY'),
     ...(process.env.TUTOR_MOCK_DB && { databasePath: resolve(process.env.TUTOR_MOCK_DB) }),
   });
-  server.listen(port, '127.0.0.1', () => console.log(`LectureShelf local mock at http://127.0.0.1:${port}`));
+  server.listen(port, '127.0.0.1', () => console.log(`LectureShelf local preview at http://127.0.0.1:${port}`));
 }

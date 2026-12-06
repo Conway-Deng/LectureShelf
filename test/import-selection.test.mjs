@@ -1380,7 +1380,7 @@ test('Teacher materials sorts naturally or by active import date and filters onl
   const files = () => get('study-file-list').children.map(({ children }) => children[0].textContent);
   const alphabetical = ['Week 1.txt', 'Week 2.docx', 'Week 3.lean', 'Week 10.md'];
   assert.deepEqual(files(), alphabetical);
-  const heading = get('study-file-list').children[3].children[2];
+  const heading = get('study-file-list').children[3].children[2].children[1].children[0].children[0];
   assert.equal(heading.textContent, '<em>Heading</em>');
   assert.equal(heading.innerHTML, undefined);
   const wordRow = rowFor(get('entry-list'), 'Week 2.docx');
@@ -1449,10 +1449,11 @@ test('Teacher materials shows ordinary PDF headings, scoped to the open course, 
   const files = get('study-file-list');
   const [handout] = files.children;
   assert.equal(handout.children[0].textContent, 'handout.pdf');
-  assert.deepEqual(handout.children[2].textContent.split(' · '), [
+  assert.deepEqual(handout.children[2].children[1].children.map(row => row.children[0].textContent), [
     'LECTURE SHELF SAMPLE', heading, 'Third page summary',
   ]);
-  assert.ok(handout.children.every(({ textContent }) => !textContent.includes('quadratic funding notes')));
+  assert.equal(Boolean(handout.children[2].open), false);
+  assert.ok(handout.children.every(({ textContent }) => !(textContent ?? '').includes('quadratic funding notes')));
   const row = rowFor(get('entry-list'), 'handout.pdf');
   const source = row.querySelector('.source-details');
   assert.equal(source.hidden, false);

@@ -171,6 +171,19 @@ body {
 .organization-topics > li { margin: 0.4rem 0; }
 .organization-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.25rem; }
 .organization-unmatched em { font-style: normal; font-size: 0.8rem; color: var(--ink-soft, #4a5a52); }
+.course-analysis-controls {
+  margin-block: 0.75rem;
+  padding: 0.85rem;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: 0.75rem;
+}
+.course-analysis-header { display: grid; gap: 0.35rem; }
+.course-analysis-controls .status:empty,
+.course-analysis-controls ol:empty { display: none; }
+.course-analysis-controls .chapters { max-height: none; }
+#study-file-list details { margin-block: 0.5rem; }
+#study-file-list details > ol { padding-inline-start: 1.4rem; }
 .card summary { cursor: pointer; }
 .app[hidden], section[hidden], details[hidden] { display: none; }
 .original-reader canvas { display: block; max-width: 100%; height: auto; margin: 0.75rem auto 0; }

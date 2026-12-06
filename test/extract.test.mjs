@@ -248,7 +248,7 @@ test('PowerPoint follows presentation order, keeps empty slide ordinals and inde
   assert.equal(lean.ref.number, 1);
   assert.equal(lines.map(({ text }) => text).join('\n') + '\n', leanSource);
   const chapter = (await buildCourseMap(backend, courseId)).chapters.find(({ title }) => title === fileName);
-  assert.deepEqual(chapter.concepts.map(({ title, ref }) => [title, ref.number]), [['Slide 3', 3], ['Slide 4', 4]]);
+  assert.deepEqual(chapter.concepts.map(({ title, ref }) => [title, ref.number]), [['Quantifier inference', 3], ['Inference summary', 4]]);
   const selection = { type: 'page', courseId, fileName, hash, from: 3, to: 3 };
   const preview = await previewTutor(backend, courseId, 'tutor_answer', 'What is quantifier inference?', { selection });
   assert.deepEqual([...preview.refs.values()], [pages[2].ref]);

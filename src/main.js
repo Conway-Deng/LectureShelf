@@ -43,6 +43,7 @@ import { setupTutor } from './shelf-tutor-ui.mjs';
 import { TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
 import { workspaceText } from './shelf-workspace-language.mjs';
 import { createOrganizationPanel } from './shelf-organization-ui.mjs';
+import { courseAnalysisDraft, requestCourseAnalysis } from './shelf-course-analysis.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -540,6 +541,7 @@ function setStudyMode(mode) {
   els.studyMaterials.hidden = !files;
   els.studyFileList.hidden = !files;
   els.studyTopicList.hidden = files;
+  if (!files) renderCourseAnalysis();
 }
 
 function markStudySelection() {
@@ -930,6 +932,7 @@ async function refreshStudyPlan(courseId) {
     const map = await buildCourseMap(state.backend, courseId, previous);
     if (!isCurrent()) return;
     state.courseMap = map;
+    renderCourseAnalysis();
     if (previous && previous.materialRevision !== map.materialRevision) resetTutor(courseId);
     const reader = state.readerTarget;
     const concept = !reader && state.selectedConcept;
@@ -993,6 +996,62 @@ function importTime({ createdAt }) {
   return Number.isFinite(time) ? time : -Infinity;
 }
 
+const analysisCache = new Map();
+const analysisPending = new Set();
+
+function analysisKey() {
+  const map = state.courseMap;
+  return map?.courseId === state.courseId ? JSON.stringify([map.courseId, map.materialRevision, state.language]) : null;
+}
+
+function renderCourseAnalysis(message) {
+  const key = analysisKey();
+  const result = analysisCache.get(key);
+  const list = $('course-analysis-result');
+  const status = $('course-analysis-status');
+  $('course-analysis-start').disabled = !key || analysisPending.has(key);
+  list.replaceChildren();
+  status.textContent = message ?? (analysisPending.has(key) ? t('Analyzing course…') : '');
+  if (!result) return;
+  status.textContent = t('AI outline from {count} selected excerpts.').replace('{count}', result.sampleCount);
+  if (result.suggestedTitle) status.textContent += ' · ' + result.suggestedTitle;
+  const isCurrent = () => analysisKey() === key && analysisCache.get(key) === result;
+  for (const { title, ref } of result.topics) {
+    if (!ref || !isActiveOrganizationSource(ref)) continue;
+    const item = document.createElement('li');
+    item.append(chapterButton(title, ref, isCurrent), studyText('p', ref.fileName + ' · ' + locationText(ref)));
+    list.append(item);
+  }
+  if (!list.children.length) status.textContent += ' ' + t('No supported topics were found. Use local topics below.');
+}
+
+async function analyzeCourse() {
+  const key = analysisKey();
+  if (!key || analysisPending.has(key)) return;
+  if (analysisCache.has(key)) return renderCourseAnalysis();
+  const draft = courseAnalysisDraft(state.courseMap, state.language);
+  if (!draft) return renderCourseAnalysis(t('Index materials to see local chapters and concepts.'));
+  const invite = $('course-analysis-invite').value.trim();
+  if (!invite) return renderCourseAnalysis(t('Enter the local access code to analyze this course.'));
+  if (!confirm(t('Send these selected excerpts to ILMU to build an AI outline?') + '\n\n'
+      + draft.sources.map(({ id, excerpt }) => draft.references.get(id).fileName + ':\n' + excerpt).join('\n\n'))) return;
+  analysisPending.add(key);
+  renderCourseAnalysis();
+  let message;
+  try {
+    const result = await requestCourseAnalysis(draft, invite, { signal: AbortSignal.timeout(16000) });
+    if (result.status === 'ready') {
+      analysisCache.set(key, result);
+      if (analysisCache.size > 12) analysisCache.delete(analysisCache.keys().next().value);
+    } else message = t('AI analysis is unavailable. You can still study the local topics.');
+  } catch {
+    message = t('AI analysis is unavailable. You can still study the local topics.');
+  } finally {
+    analysisPending.delete(key);
+    if (analysisKey() === key) renderCourseAnalysis(message);
+  }
+}
+
 function renderStudyFiles() {
   const map = state.courseMap;
   const files = map?.courseId === state.courseId ? map.files : [];
@@ -1020,7 +1079,20 @@ function renderStudyFiles() {
     state.fileButtons.set(file.fileName, button);
     const progress = file.total === null ? '' : ` · ${file.committed}/${file.total}`;
     item.append(button, studyText('p', `${t(labels[file.status])}${progress}`));
-    if (file.headings.length) item.append(studyText('p', file.headings.join(' · ')));
+    const concepts = map.chapters.flatMap(chapter => chapter.concepts)
+      .filter(({ ref }) => ref.fileName === file.fileName && ref.hash === file.hash);
+    if (concepts.length) {
+      const topics = document.createElement('details');
+      topics.append(studyText('summary', t('Topics in this file')));
+      const list = document.createElement('ol');
+      for (const { title, ref, from, to, passages } of concepts) {
+        const row = document.createElement('li');
+        row.append(chapterButton(title, ref, isCurrent, { from, to, passages }));
+        list.append(row);
+      }
+      topics.append(list);
+      item.append(topics);
+    }
     const download = workspaceButton(t('Download original'), () => downloadOriginal(file, file.hash, isCurrent));
     download.setAttribute('aria-label', t('Download original: {file}').replace('{file}', () => file.fileName));
     item.append(download);
@@ -2274,6 +2346,7 @@ const { reset: resetTutor, changeContext: changeTutorContext, focusQuestion } = 
 els.conceptAsk.addEventListener('click', focusQuestion);
 els.studyFiles.addEventListener('click', () => setStudyMode('files'));
 els.studyTopics.addEventListener('click', () => setStudyMode('topics'));
+$('course-analysis-start').addEventListener('click', analyzeCourse);
 els.studyMaterialQuery.addEventListener('input', renderStudyFiles);
 els.studyMaterialSort.addEventListener('change', renderStudyFiles);
 $('open-tutor').addEventListener('click', focusQuestion);

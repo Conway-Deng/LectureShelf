@@ -10,8 +10,10 @@ const pdfChapterLabel = /^(chapter|week)\s+\d+\b/i;
 
 function headingFor({ ref, text, headingLevel }) {
   if (ref.kind === 'docx-paragraph') return headingLevel ? text.trim() : null;
-  if (ref.kind === 'pptx-slide') return null;
   const [firstLine, nextLine] = text.trim().split('\n', 2);
+  if (ref.kind === 'pptx-slide') {
+    return firstLine.length <= 75 && /\p{L}/u.test(firstLine) && !/[.!?。！？]$/u.test(firstLine) ? firstLine : null;
+  }
   const markdown = firstLine.match(/^#{1,6}\s+(.+?)(?:\s+#+)?$/u);
   if (markdown) return markdown[1];
   // PDF extraction supplies plain lines. A short lead line separated from

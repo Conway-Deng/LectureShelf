@@ -1,7 +1,13 @@
 import {
   MAX_BODY_BYTES, REQUEST_WINDOW_MS, TUTOR_API, parseTutorRequest, parseTutorResult, tutorResult,
 } from '../src/shelf-tutor-contract.mjs';
+import {
+  hasOrganizationConsent, ORGANIZATION_API, ORGANIZATION_CONSENT_API, ORGANIZATION_GRANT_HEADER,
+  ORGANIZATION_READINESS_API, parseOrganizationRequest,
+} from '../src/shelf-organization-contract.mjs';
+import { readBoundedJson } from './bounded-json.mjs';
 import { prepareIlmu, runIlmuMock, syntheticChatCompletion } from './ilmu-mock.mjs';
+import { organizationConfigIssue, prepareOrganization, runOrganization } from './ilmu-organization.mjs';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -70,51 +76,44 @@ async function inviteMatches(env, candidate) {
   return difference === 0;
 }
 
-async function readBoundedJson(request) {
-  if (!request.body || Number(request.headers.get('Content-Length')) > MAX_BODY_BYTES) return null;
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let size = 0;
-  let text = '';
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) return JSON.parse(text + decoder.decode());
-      size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
-        void reader.cancel().catch(() => {});
-        return null;
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-  } catch {
-    return null;
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname !== TUTOR_API) return env.ASSETS.fetch(request);
+    const readiness = url.pathname === ORGANIZATION_READINESS_API;
+    const organization = readiness || url.pathname === ORGANIZATION_CONSENT_API || url.pathname === ORGANIZATION_API;
+    if (!organization && url.pathname !== TUTOR_API) return env.ASSETS.fetch(request);
     if (request.method !== 'POST') return fallback('method', 405);
-    if (env.TUTOR_MODE !== 'local_mock' || url.protocol !== 'http:' || url.hostname !== '127.0.0.1') {
+    const loopback = url.protocol === 'http:' && url.hostname === '127.0.0.1';
+    if (!organization && (env.TUTOR_MODE !== 'local_mock' || !loopback)) {
       return fallback('disabled', 503);
     }
-    if (request.headers.get('Origin') !== url.origin) return fallback('origin', 403);
-    if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    if ((!loopback && url.protocol !== 'https:') || request.headers.get('Origin') !== url.origin) {
+      return fallback('origin', 403);
+    }
+    if (!readiness && request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return fallback('content_type', 415);
     }
     try {
       if (!await inviteMatches(env, request.headers.get('X-Tutor-Invite'))) return fallback('invite', 403);
-      const value = await readBoundedJson(request);
-      if (value?.consent?.accepted === false || (value && !value.consent)) return fallback('consent', 403);
-      const input = parseTutorRequest(value);
+      if (organization) {
+        const issue = organizationConfigIssue(env);
+        if (issue) return fallback(issue, 503);
+        if (typeof env.TUTOR_LEDGER?.idFromName !== 'function' || typeof env.TUTOR_LEDGER?.get !== 'function') {
+          return fallback('ledger_unavailable', 503);
+        }
+        if (readiness) return json({ status: 'ready' });
+      }
+      const value = await readBoundedJson(request, MAX_BODY_BYTES);
+      if (value && (organization ? !hasOrganizationConsent(value)
+        : value.consent?.accepted === false || !value.consent)) return fallback('consent', 403);
+      const input = organization ? parseOrganizationRequest(value) : parseTutorRequest(value);
       if (!input || Math.abs(Date.now() - input.issuedAt) > REQUEST_WINDOW_MS) return fallback('invalid_request', 400);
       const stub = env.TUTOR_LEDGER.get(env.TUTOR_LEDGER.idFromName('local-tutor'));
-      return await stub.fetch('https://tutor-ledger.internal/reserve', {
+      const path = organization ? url.pathname : '/reserve';
+      const grant = request.headers.get(ORGANIZATION_GRANT_HEADER);
+      return await stub.fetch('https://tutor-ledger.internal' + path, {
         method: 'POST', body: JSON.stringify(input),
+        headers: organization && grant ? { [ORGANIZATION_GRANT_HEADER]: grant } : {},
       });
     } catch {
       return fallback('unavailable', 503);
@@ -123,16 +122,21 @@ export default {
 };
 
 export class TutorLedger {
-  constructor(ctx, env, transport = syntheticChatCompletion) {
+  constructor(ctx, env, transport = syntheticChatCompletion, organizationTransport) {
     this.storage = ctx.storage;
     this.sql = ctx.storage.sql;
     this.scenario = env.TUTOR_MOCK_SCENARIO ?? 'success';
     this.transport = transport;
+    this.env = env;
+    this.organizationTransport = organizationTransport;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS tutor_requests (
       id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, created_at INTEGER NOT NULL,
       tokens INTEGER NOT NULL, state TEXT NOT NULL
     )`);
     this.sql.exec('CREATE INDEX IF NOT EXISTS tutor_requests_time ON tutor_requests(created_at)');
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS organization_consents (
+      request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, grant_id TEXT NOT NULL, expires_at INTEGER NOT NULL
+    )`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS tutor_outlines (
       course_id TEXT NOT NULL, revision TEXT NOT NULL, language TEXT NOT NULL,
       source_fingerprint TEXT NOT NULL, offsets TEXT,
@@ -141,24 +145,60 @@ export class TutorLedger {
   }
 
   async fetch(request) {
-    const input = parseTutorRequest(await request.json());
+    const path = new URL(request.url).pathname;
+    const approving = path === ORGANIZATION_CONSENT_API;
+    const organization = approving || path === ORGANIZATION_API;
+    if (organization) {
+      const issue = organizationConfigIssue(this.env);
+      if (issue) return fallback(issue, 503);
+    }
+    const value = await readBoundedJson(request, MAX_BODY_BYTES);
+    const input = organization ? parseOrganizationRequest(value) : parseTutorRequest(value);
     if (!input) return fallback('invalid_request', 400);
-    const prepared = prepareIlmu(input);
+    const prepared = organization ? prepareOrganization(input) : prepareIlmu(input);
     if (!prepared) return fallback('input_limit', 400);
     const [requestDigest, sourceDigest] = await Promise.all([
-      fingerprint(input), input.materialRevision && fingerprint(input.sources),
+      fingerprint(organization ? [ORGANIZATION_API, input] : input),
+      !organization && input.materialRevision && fingerprint(input.sources),
     ]);
     const now = Date.now();
     if (Math.abs(now - input.issuedAt) > REQUEST_WINDOW_MS) return fallback('invalid_request', 400);
+    if (organization) {
+      const response = this.storage.transactionSync(() => {
+        this.sql.exec('DELETE FROM organization_consents WHERE expires_at <= ?', now);
+        const [record] = this.sql.exec('SELECT * FROM organization_consents WHERE request_id = ?', input.requestId).toArray();
+        if (approving) {
+          if (record) return record.fingerprint === requestDigest
+            ? json({ grant: record.grant_id, expiresAt: record.expires_at }) : fallback('request_conflict', 409);
+          const { count } = this.sql.exec('SELECT COUNT(*) AS count FROM organization_consents').one();
+          if (count >= LIMITS.dailyRequests) return fallback('quota', 429);
+          const grant = crypto.randomUUID();
+          const expiresAt = Math.min(now, input.issuedAt) + REQUEST_WINDOW_MS;
+          if (expiresAt <= now) return fallback('invalid_request', 400);
+          this.sql.exec('INSERT INTO organization_consents VALUES (?, ?, ?, ?)', input.requestId, requestDigest, grant, expiresAt);
+          return json({ grant, expiresAt });
+        }
+        if (!record || record.fingerprint !== requestDigest || record.grant_id !== request.headers.get(ORGANIZATION_GRANT_HEADER)) {
+          return fallback('consent', 403);
+        }
+        return null;
+      });
+      if (response) return response;
+    }
     if (sourceDigest && !input.sources.length) return json(tutorResult(input, 'incomplete', null));
     const admission = this.storage.transactionSync(() => this.reserve(input, requestDigest, sourceDigest, now, prepared.reserved));
-    if (admission?.reason) return unavailable(input, admission.reason, admission.reason === 'quota' ? 429 : 409);
+    if (admission?.reason) {
+      const status = admission.reason === 'quota' ? 429 : 409;
+      return organization ? fallback(admission.reason, status) : unavailable(input, admission.reason, status);
+    }
     if (admission?.offsets) {
       const cached = restoreOutline(input, admission.offsets);
       return cached ? json(cached) : unavailable(input, 'outline_used', 409);
     }
 
-    const { result, reason, tokens } = await runIlmuMock(prepared, input, this.scenario, this.transport);
+    const { result, reason, tokens } = organization
+      ? await runOrganization(prepared, input, this.env.ILMU_PRODUCT_API_KEY, this.organizationTransport)
+      : await runIlmuMock(prepared, input, this.scenario, this.transport);
     // Unknown usage keeps the full reservation, including when the request timed out.
     this.storage.transactionSync(() => {
       this.sql.exec('UPDATE tutor_requests SET state = ?, tokens = ? WHERE id = ?',
@@ -168,7 +208,8 @@ export class TutorLedger {
           outlineOffsets(result, input.sources), input.courseId, input.materialRevision);
       }
     });
-    return result ? json(result) : unavailable(input, reason, 503);
+    if (result) return json(result);
+    return organization ? fallback(reason, 503) : unavailable(input, reason, 503);
   }
 
   reserve(input, fingerprint, sourceDigest, now, tokens) {

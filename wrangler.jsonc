@@ -4,12 +4,13 @@
   "main": "worker/index.mjs",
   "compatibility_date": "2026-12-01",
   "vars": {
-    "TUTOR_MODE": "disabled"
+    "TUTOR_MODE": "disabled",
+    "COURSE_ORGANIZATION_MODE": "disabled"
   },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/tutor"],
+    "run_worker_first": ["/api/tutor", "/api/course-organization", "/api/course-organization/readiness", "/api/course-organization/consent"],
     "not_found_handling": "404-page"
   },
   "durable_objects": {
