@@ -25,7 +25,8 @@ export function lessonDraft({ file, revision, language, pages, cursor = 0, topic
   const binding = { schema: 1, requestId: crypto.randomUUID(), courseId: file.courseId, materialRevision: revision, language };
   const sources = [];
   const references = new Map();
-  for (const { ref, text } of textPages.slice(cursor, cursor + 4)) {
+  const batchSize = operation === 'course' ? 2 : 4;
+  for (const { ref, text } of textPages.slice(cursor, cursor + batchSize)) {
     const id = `s${sources.length + 1}`;
     const excerpt = text.trim().slice(0, 400).toWellFormed().trim();
     if (ref.courseId !== file.courseId || (operation !== 'course' && ref.hash !== file.hash)) return null;

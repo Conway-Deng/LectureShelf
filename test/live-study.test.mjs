@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createLocalTutorServer } from '../server/local-tutor.mjs';
 import { lessonDraft, requestLesson, classNumber } from '../src/shelf-lesson-client.mjs';
 import { prepareOrganization } from '../src/shelf-organization-wire.mjs';
+import { LOCAL_STUDY_SESSION } from '../src/shelf-course-analysis.mjs';
 
 const file = { courseId: 'original_logic', fileName: 'Lecture 1.pptx', hash: 'a'.repeat(64) };
 const phrase = 'A conjunction is true only if both operands are true.';
@@ -28,6 +29,7 @@ test('a material lesson and its contextual assistant use the protected organizat
       content.lessons = ['Redundant provider heading'];
       content.topics = [{ title: 'Conjunctions', explanation: 'Read about both operands.', evidence: [evidence] }];
       content.evidence = [evidence];
+      content.quiz = [{ question: 'Redundant exercise from the provider' }];
     } else {
       content.title = 'Conjunctions';
       content.topics = [{ title: 'When a conjunction is true', explanation: 'Check the two operands independently.', evidence }];
@@ -55,6 +57,7 @@ test('a material lesson and its contextual assistant use the protected organizat
   const outline = await requestLesson(lessonDraft({ ...base, operation: 'course' }), invite, { fetcher });
   assert.equal(outline.topics[0].ref.fileName, file.fileName);
   assert.equal(outline.title, 'Logic outline');
+  assert.deepEqual(outline.quiz, []);
 });
 
 test('lesson batches are bounded, preserve source positions and keep true class order labels', () => {
@@ -68,4 +71,42 @@ test('lesson batches are bounded, preserve source positions and keep true class 
   assert.equal(classNumber('COMP2067 Lecture 10 (Kweh).pptx'), 10);
   assert.equal(classNumber('COMP2067 Lab 1 (Kweh).docx'), 1);
   assert.equal(classNumber('Supplementary notes.docx'), null);
+});
+
+test('the loopback browser can analyze without an invite and a different origin cannot open a session', async (t) => {
+  const invite = crypto.randomUUID();
+  let upstream = 0;
+  const server = createLocalTutorServer({ invite, browserAccess: true, databasePath: ':memory:', organizationTransport(_url, request) {
+    upstream++;
+    const { schema, requestId, courseId, materialRevision, language } = JSON.parse(JSON.parse(request.body).messages[1].content);
+    const content = { schema, requestId, courseId, materialRevision, language, title: 'Conjunctions',
+      topics: [{ title: 'Both operands', explanation: 'Both must be true.', evidence: { sourceId: 's1', quote: phrase } }],
+      quiz: [], answer: '', evidence: [] };
+    return Response.json({ object: 'chat.completion', model: 'ilmu-glm-5.3-flash', choices: [{ index: 0,
+      finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(content) } }] });
+  } });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  for (const headers of [{ Origin: 'https://example.invalid', 'Sec-Fetch-Site': 'cross-site' }, { Origin: origin }]) {
+    assert.equal((await fetch(origin + LOCAL_STUDY_SESSION, { method: 'POST', headers })).status, 403);
+  }
+  let cookie;
+  const result = await requestLesson(lessonDraft(base), '', {
+    async fetcher(path, request) {
+      assert.equal(request.headers?.['X-Tutor-Invite'], undefined);
+      const response = await fetch(origin + path, { ...request, headers: { ...request.headers,
+        Origin: origin, 'Sec-Fetch-Site': 'same-origin', ...(cookie && { Cookie: cookie }) } });
+      if (path === LOCAL_STUDY_SESSION) {
+        const value = response.headers.get('Set-Cookie');
+        assert.match(value, /HttpOnly; SameSite=Strict/u);
+        assert.ok(!value.includes(invite));
+        cookie = value.split(';')[0];
+      }
+      return response;
+    },
+  });
+  assert.equal(result.title, 'Conjunctions');
+  assert.equal(upstream, 1);
 });

@@ -276,7 +276,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   const languageLabel = element('span');
   languageLabel.textContent = 'Language';
   const copyLabels = [['nav-courses', 'My courses'], ['nav-import', 'Import'], ['nav-study', 'Study Space'], ['nav-progress', 'Progress'],
-    ['study-browse-label', 'Browse course materials'], ['build-summary', 'Build and diagnostics'],
+    ['study-browse-label', 'Browse course materials'],
     ['import-review-versions', 'Review pending versions'], ...importCopyLabels];
   for (const [id, label] of copyLabels) {
     get(id).textContent = label;
@@ -360,6 +360,7 @@ test('choosing a file shows a cited AI lesson, quiz and progress by learned topi
   t.after(() => { delete globalThis.confirm; });
   const requests = [];
   const { get } = await openApp(t, backend, async (url, request) => {
+    if (url === '/api/local-study-session') return new Response(null, { status: 204 });
     if (url === '/api/course-organization/readiness') return Response.json({ status: 'ready' });
     if (url === '/api/course-organization/consent') return Response.json({ grant: crypto.randomUUID() });
     if (url !== '/api/course-organization') return new Response(null, { status: 404 });
@@ -377,7 +378,6 @@ test('choosing a file shows a cited AI lesson, quiz and progress by learned topi
   await get('study-file-list').children[0].children[0].click();
   assert.equal(get('lesson-title').textContent, material);
   assert.equal(get('original-reader').hidden, true);
-  get('lesson-bot-access').value = crypto.randomUUID();
   await get('lesson-run').click();
   assert.equal(get('lesson-title').textContent, 'Understanding conjunction');
   assert.match(get('lesson-detail').children[1].textContent, /individually/u);
@@ -390,6 +390,46 @@ test('choosing a file shows a cited AI lesson, quiz and progress by learned topi
   await get('lesson-bot-form').handlers.submit({ preventDefault() {} });
   assert.equal(requests[1].topic, 'Both operands');
   assert.match(get('lesson-bot-answer').children[1].textContent, /Check both propositions/u);
+  get('lesson-bot').open = true;
+  get('lesson-bot-minimize').click();
+  assert.equal(get('lesson-bot').open, false);
+});
+
+test('AI import enables automatic outline after indexing and puts AI knowledge points under the original file', async (t) => {
+  const backend = await createBackend();
+  const phrase = 'A proposition is a statement that can be true or false.';
+  const actual = Promise.withResolvers();
+  const { get } = await openApp(t, backend, async (url, request) => {
+    if (url === '/api/local-study-session') return new Response(null, { status: 204 });
+    if (url === '/api/course-organization/readiness') return Response.json({ status: 'ready' });
+    if (url === '/api/course-organization/consent') return Response.json({ grant: crypto.randomUUID() });
+    if (url !== '/api/course-organization') return new Response(null, { status: 404 });
+    const { study, schema, requestId, courseId, materialRevision, language } = JSON.parse(request.body);
+    actual.resolve(study.operation);
+    return Response.json({ schema, requestId, courseId, materialRevision, language, title: 'Introduction to propositions',
+      topics: [{ title: 'Truth values', explanation: 'A proposition can have either a true or false value.',
+        evidence: { sourceId: 's1', quote: phrase } }], quiz: [], answer: '', evidence: [] });
+  });
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  globalThis.confirm = () => assert.fail('AI import is already the single confirmation');
+  t.after(() => { delete globalThis.confirm; });
+  const bytes = bytesOf(phrase);
+  get('file-input').files = [{ name: 'Lecture 1.txt', arrayBuffer: async () => bytes.buffer }];
+  get('file-input').handlers.change();
+  chooseDestination(get, 'new', 'Formal reasoning');
+  await get('import-confirm-ai').click();
+  assert.match(get('lesson-auto-status').textContent, /once local indexing finishes/u);
+  const operation = await Promise.race([actual.promise, new Promise((_, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Automatic outline did not run')), 4200);
+    timeout.unref?.();
+  })]);
+  assert.equal(operation, 'course');
+  for (let i = 0; i < 10 && !get('lesson-auto-status').textContent.includes('1/1'); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.match(get('lesson-auto-status').textContent, /1\/1 materials sampled/u);
+  const fileRow = get('study-file-list').children[0];
+  await fileRow.children[0].click();
+  assert.equal(fileRow.children.find(child => child.children[0]?.textContent === 'AI knowledge points').open, true);
+  assert.equal(get('lesson-topics').children[0].children[0].textContent, 'Truth values');
 });
 
 // Release the backend lock before delaying the result delivered to the UI.
@@ -941,7 +981,7 @@ test('import review groups mixed and skipped selections, resets details on resel
   assert.equal(details.hidden, false);
   assert.equal(details.open, false);
   assert.equal(confirm.hidden, false);
-  assert.equal(confirm.textContent, 'Confirm and index');
+  assert.equal(confirm.textContent, 'Import only');
   assert.equal(get('choose-files').className, 'secondary');
   details.open = true;
 
@@ -1165,7 +1205,7 @@ test('empty workspace previews metadata, names new courses explicitly and restor
   input.files = [file('Week 1.pdf')];
   input.handlers.change();
   assert.equal(get('import-name').value, 'Untitled course');
-  assert.equal(get('import-confirm').textContent, 'Confirm and index');
+  assert.equal(get('import-confirm').textContent, 'Import only');
   assert.match(get('pending-file-count').textContent, /1 supported · 0 skipped/);
   folder.files = [file('Linear Algebra - Week 1.md', 'Math cohort/week1/notes.md', true)];
   folder.handlers.change();
@@ -1743,17 +1783,15 @@ test('import review focuses pending versions and keeps their localized count unt
   assert.equal(disclosure.open, true);
   assert.equal(review.getAttribute('aria-expanded'), 'true');
 
-  for (const [language, count, browse, diagnostics, build] of [
-    ['ms', 'Versi calon: 2 menunggu semakan', 'Layari bahan kursus', 'Binaan dan diagnostik', 'ID binaan tidak tersedia'],
-    ['zh', '候选版本：2 个待审', '浏览课程资料', '构建与诊断', '构建编号不可用'],
-    ['en', 'Candidate versions: 2 pending review', 'Browse course materials', 'Build and diagnostics', 'Build ID unavailable'],
+  for (const [language, count, browse] of [
+    ['ms', 'Versi calon: 2 menunggu semakan', 'Layari bahan kursus'],
+    ['zh', '候选版本：2 个待审', '浏览课程资料'],
+    ['en', 'Candidate versions: 2 pending review', 'Browse course materials'],
   ]) {
     get('workspace-language').value = language;
     await get('workspace-language').handlers.change();
     assert.equal(summary.textContent, count);
     assert.equal(get('study-browse-label').textContent, browse);
-    assert.equal(get('build-summary').textContent, diagnostics);
-    assert.equal(get('build-id').textContent, build);
     assert.equal(disclosure.open, true);
     assert.equal(review.hidden, false);
   }
@@ -2456,7 +2494,7 @@ test('Study Space switches between partial files, exact original locations and a
   assert.equal(disposals, 2);
   assert.equal(get('original-reader').hidden, true);
   assert.equal(get('study-file-list').children.length, 0);
-  assert.deepEqual(requests, ['/version.json']);
+  assert.deepEqual(requests, []);
 });
 
 test('saving A directly after extracting B preserves the answer and its original reference', async (t) => {

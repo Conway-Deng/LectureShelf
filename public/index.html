@@ -45,6 +45,7 @@
           <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>AI outline</button>
         </div>
         <p id="study-coverage" class="status" role="status"></p>
+        <p id="lesson-auto-status" class="status" role="status"></p>
         <div id="organization-preview-root" hidden></div>
         <div id="study-materials">
           <div id="study-material-controls" class="search-controls" hidden>
@@ -59,11 +60,12 @@
         </div>
         <div id="study-topic-list" hidden>
           <button id="lesson-outline-start" type="button" data-copy>Generate AI outline</button>
+          <button id="lesson-auto-stop" class="secondary" type="button" hidden data-copy>Stop automatic AI analysis</button>
           <p id="lesson-outline-status" role="status" class="status"></p>
           <ol id="lesson-outline" class="lesson-outline"></ol>
           <details class="lesson-legacy">
             <summary data-copy>Extra local study tools</summary>
-          <div class="course-analysis-controls">
+          <div class="course-analysis-controls" hidden>
             <div class="course-analysis-header">
               <label for="course-analysis-invite" data-copy>Local access code</label>
               <input id="course-analysis-invite" type="password" autocomplete="off" maxlength="128">
@@ -139,7 +141,9 @@
           <p id="import-conflict" class="hint" role="status" hidden></p>
         </div>
         <div class="import-actions">
-          <button id="import-confirm" type="button" disabled hidden data-copy>Confirm and index</button>
+          <button id="import-confirm-ai" type="button" disabled hidden data-copy>Import and organize with AI</button>
+          <button id="import-confirm" class="secondary" type="button" disabled hidden data-copy>Import only</button>
+          <p class="hint" id="import-ai-disclosure" hidden data-copy>AI organization sends selected text excerpts from this course to ILMU. Original files stay on this device.</p>
           <button id="import-cancel" type="button" class="secondary" hidden data-copy>Cancel import</button>
           <button id="import-retry" type="button" class="secondary" hidden data-copy>Retry failed files</button>
         </div>
@@ -240,10 +244,13 @@
       </div>
 
       <details id="lesson-bot" class="card lesson-bot" hidden>
-        <summary><span aria-hidden="true" class="lesson-avatar">🦉</span><span data-copy>Study assistant</span></summary>
+        <summary id="lesson-bot-toggle"><span class="lesson-avatar" aria-hidden="true">🦉</span><span class="visually-hidden" data-copy>Study assistant</span></summary>
+        <div class="lesson-bot-title">
+          <h2 data-copy>Study assistant</h2>
+          <button id="lesson-bot-minimize" type="button" class="secondary" title="Minimize assistant">−<span class="visually-hidden" data-copy>Minimize assistant</span></button>
+        </div>
         <p class="hint" data-copy>Hi! Ask me about the lesson or topic you are studying.</p>
         <p class="lesson-bot-context" id="lesson-bot-context" aria-live="polite"></p>
-        <label><span data-copy>Local access code</span><input id="lesson-bot-access" type="password" autocomplete="off" maxlength="128"></label>
         <form id="lesson-bot-form" class="search-form">
           <label><span data-copy>Your question</span><textarea id="lesson-bot-question" rows="3" maxlength="300" required></textarea></label>
           <button type="submit" data-copy>Ask assistant</button>
@@ -288,10 +295,6 @@
 
     <p id="app-error" class="error" role="alert" hidden></p>
 
-    <details id="build-details" class="build-details">
-      <summary id="build-summary" data-copy>Build and diagnostics</summary>
-      <p id="build-id" class="build-id">Loading build ID…</p>
-    </details>
   </main>
   <dialog class="course-tour" id="course-tour" aria-labelledby="course-tour-title" aria-describedby="course-tour-body">
     <div class="course-tour-content">

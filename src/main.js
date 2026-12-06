@@ -50,7 +50,6 @@ const $ = (id) => document.getElementById(id);
 const els = {
   app: $('app'),
   appError: $('app-error'),
-  buildId: $('build-id'),
   courseSelect: $('course-select'),
   importDestination: $('import-destination'),
   importTargetSummary: $('import-target-summary'),
@@ -73,6 +72,8 @@ const els = {
   pendingFileSummary: $('pending-file-summary'),
   pendingFileRows: $('pending-file-rows'),
   importConfirm: $('import-confirm'),
+  importConfirmAI: $('import-confirm-ai'),
+  importAIDisclosure: $('import-ai-disclosure'),
   importCancel: $('import-cancel'),
   importRetry: $('import-retry'),
   importStatus: $('import-status'),
@@ -155,7 +156,6 @@ const state = {
   importSuggestion: '',
   importIndex: null,
   candidates: [],
-  buildId: undefined,
   language: 'en',
   selectedConcept: null,
   selectedConceptRevision: null,
@@ -234,6 +234,7 @@ const lessonWorkspace = createLessonWorkspace({
   openOriginal,
   onProgress: () => lessonWorkspace.renderProgress(),
   onSelection: markStudySelection,
+  onFileTopics: renderStudyFiles,
   t,
   locationText,
 });
@@ -250,6 +251,7 @@ function showView(view) {
   lessonWorkspace.render();
   if (view === 'study') lessonWorkspace.renderOutline();
   if (view === 'progress') lessonWorkspace.renderProgress();
+  lessonWorkspace.schedule();
 }
 
 function courseLabel(course) {
@@ -555,10 +557,15 @@ function setStudyMode(mode) {
   const files = mode === 'files';
   els.studyFiles.setAttribute('aria-pressed', String(files));
   els.studyTopics.setAttribute('aria-pressed', String(!files));
+  els.studyFiles.title = t('Choose a PDF, PowerPoint, or document and study its knowledge points.');
+  els.studyTopics.title = t('Browse the course organized into lessons by AI.');
   els.studyMaterials.hidden = !files;
   els.studyFileList.hidden = !files;
   els.studyTopicList.hidden = files;
-  if (!files) renderCourseAnalysis();
+  if (!files) {
+    renderCourseAnalysis();
+    lessonWorkspace.renderOutline();
+  }
 }
 
 function markStudySelection() {
@@ -955,6 +962,7 @@ async function refreshStudyPlan(courseId) {
     lessonWorkspace.render();
     lessonWorkspace.renderOutline();
     lessonWorkspace.renderProgress();
+    lessonWorkspace.schedule();
     renderCourseAnalysis();
     if (previous && previous.materialRevision !== map.materialRevision) resetTutor(courseId);
     const reader = state.readerTarget;
@@ -1097,11 +1105,14 @@ function renderStudyFiles() {
   for (const file of matches) {
     const item = document.createElement('li');
     const isCurrent = () => state.fileButtons.get(file.fileName) === button && file.courseId === state.courseId;
+    let aiTopics;
     const button = workspaceButton(file.fileName, () => {
       if (!isCurrent()) return;
       clearStudySelection();
-      lessonWorkspace.select(file);
+      const analysis = lessonWorkspace.select(file);
+      if (aiTopics) aiTopics.open = true;
       $('lesson-title').focus?.();
+      return analysis;
     });
     button.dataset.hash = file.hash;
     state.fileButtons.set(file.fileName, button);
@@ -1120,6 +1131,22 @@ function renderStudyFiles() {
       }
       topics.append(list);
       item.append(topics);
+    }
+    const analyzed = lessonWorkspace.topicsFor(file);
+    if (analyzed.length) {
+      aiTopics = document.createElement('details');
+      aiTopics.open = lessonWorkspace.isSelected(file.fileName, file.hash);
+      aiTopics.append(studyText('summary', t('AI knowledge points')));
+      const list = document.createElement('ol');
+      for (const topic of analyzed) {
+        const row = document.createElement('li');
+        row.append(workspaceButton(topic.title, () => {
+          if (isCurrent()) { clearStudySelection(); lessonWorkspace.selectTopic(file, topic); }
+        }));
+        list.append(row);
+      }
+      aiTopics.append(list);
+      item.append(aiTopics);
     }
     const download = workspaceButton(t('Download original'), () => downloadOriginal(file, file.hash, isCurrent));
     download.setAttribute('aria-label', t('Download original: {file}').replace('{file}', () => file.fileName));
@@ -1841,8 +1868,11 @@ function renderImportDestination() {
   if (conflict) els.importName.setAttribute('aria-invalid', 'true');
   else els.importName.removeAttribute('aria-invalid');
   els.importConfirm.hidden = !ready && !busy;
-  els.importConfirm.textContent = t(busy ? 'Importing…' : 'Confirm and index');
+  els.importConfirm.textContent = t(busy ? 'Importing…' : 'Import only');
   els.importConfirm.disabled = !hasDestination || busy || !ready;
+  els.importConfirmAI.hidden = !ready || busy;
+  els.importConfirmAI.disabled = !hasDestination || busy || !ready;
+  els.importAIDisclosure.hidden = !ready || busy;
   els.importCancel.hidden = !busy && !ready;
   els.importRetry.hidden = busy || !state.pending.some(canRetryImport);
 }
@@ -2005,7 +2035,7 @@ async function readImportFile(file, signal) {
   }
 }
 
-async function onConfirmImport() {
+async function onConfirmImport({ useAI = false } = {}) {
   const target = els.importCourse.value;
   const newCourseName = target === NEW_COURSE ? els.importName.value.trim() : undefined;
   const queue = state.pending;
@@ -2087,6 +2117,7 @@ async function onConfirmImport() {
   if (result && !els.app.hidden) {
     const { courseId } = result;
     try {
+      if (useAI) lessonWorkspace.permit(courseId, true);
       if (newCourseName) await refreshCourses();
       if (els.app.hidden || !state.courses.some(({ id }) => id === courseId)) return;
       const current = queue === state.pending;
@@ -2231,24 +2262,7 @@ async function onCourseSelectChange(preserveImport = false) {
   renderPending();
 }
 
-function renderBuildId() {
-  els.buildId.textContent = state.buildId === undefined ? t('Loading build ID…')
-    : state.buildId ? t('Build ID: {id}').replace('{id}', () => state.buildId)
-      : t('Build ID unavailable');
-}
-
 async function init() {
-  fetch('/version.json', { cache: 'no-store' })
-    .then((response) => (response.ok ? response.json() : null))
-    .then((version) => {
-      state.buildId = version?.buildId ?? null;
-      renderBuildId();
-    })
-    .catch(() => {
-      state.buildId = null;
-      renderBuildId();
-    });
-
   try {
     state.backend = await createIndexedDBBackend({
       onVersionChange() {
@@ -2319,7 +2333,8 @@ els.importDrop.addEventListener('drop', (event) => {
   delete els.importDrop.dataset.dragging;
   queueFiles(event.dataTransfer?.files);
 });
-els.importConfirm.addEventListener('click', onConfirmImport);
+els.importConfirm.addEventListener('click', () => onConfirmImport());
+els.importConfirmAI.addEventListener('click', () => onConfirmImport({ useAI: true }));
 els.importChange.addEventListener('click', () => {
   const opening = els.importTargetChoice.hidden;
   els.importChange.setAttribute('aria-expanded', String(opening));
@@ -2383,7 +2398,9 @@ els.language.addEventListener('change', async () => {
   state.language = els.language.value;
   if (document.documentElement) document.documentElement.lang = state.language;
   for (const [node, copy] of staticCopy) node.textContent = t(copy);
-  renderBuildId();
+  setStudyMode(els.studyFiles.getAttribute('aria-pressed') === 'true' ? 'files' : 'topics');
+  lessonWorkspace.render();
+  lessonWorkspace.renderProgress();
   renderCandidates(state.candidates);
   renderTutorContext();
   resetTutor(state.courseId);

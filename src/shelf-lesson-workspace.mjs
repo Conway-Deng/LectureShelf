@@ -3,6 +3,8 @@ import { classNumber, courseLessonPages, lessonDraft, requestLesson } from './sh
 const emptyLesson = () => ({ title: '', topics: [], quiz: [], next: 0, total: 0, done: [] });
 const topicKey = title => title.normalize('NFKC').trim().toLowerCase();
 const storagePrefix = 'lectureshelf:lesson:1:';
+const outlinePrefix = 'lectureshelf:outline:1:';
+const permissionPrefix = 'lectureshelf:course-ai:1:';
 
 function mergeBy(previous, additions, identify) {
   const seen = new Set(previous.map(identify));
@@ -14,16 +16,20 @@ function mergeBy(previous, additions, identify) {
   })];
 }
 
-export function createLessonWorkspace({ getScope, loadPages, openSource, openOriginal, onProgress, onSelection, t, locationText }) {
+export function createLessonWorkspace({ getScope, loadPages, openSource, openOriginal, onProgress, onSelection,
+  onFileTopics, t, locationText }) {
   const get = id => document.getElementById(id);
   const nodes = Object.fromEntries(['lesson-coach', 'lesson-title', 'lesson-intro', 'lesson-run', 'lesson-original', 'lesson-status',
     'lesson-topics', 'lesson-detail', 'lesson-quiz', 'lesson-quiz-title', 'lesson-outline', 'lesson-progress',
-    'lesson-outline-start', 'lesson-outline-status',
-    'lesson-bot', 'lesson-bot-context', 'lesson-bot-access', 'lesson-bot-form', 'lesson-bot-question', 'lesson-bot-answer']
+    'lesson-outline-start', 'lesson-outline-status', 'lesson-auto-status', 'lesson-auto-stop',
+    'lesson-bot', 'lesson-bot-context', 'lesson-bot-toggle', 'lesson-bot-minimize', 'lesson-bot-form', 'lesson-bot-question', 'lesson-bot-answer']
     .map(id => [id, get(id)]));
   const memory = new Map();
   const outlines = new Map();
   const outlining = new Set();
+  const permissions = new Map();
+  const deferred = new Map();
+  let timer = null, timerKey = null;
   let selected = null, activeTopic = null, version = 0, pending = false, askPending = false, notice = '';
 
   const node = (tag, text = '') => {
@@ -62,11 +68,51 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     try { globalThis.localStorage?.setItem(key, JSON.stringify(value)); } catch { /* Keep the live session usable. */ }
   }
 
+  function permission(courseId) {
+    if (permissions.has(courseId)) return permissions.get(courseId);
+    try { return globalThis.localStorage?.getItem(permissionPrefix + courseId); }
+    catch { return null; }
+  }
+
+  const permitted = courseId => ['manual', 'auto'].includes(permission(courseId));
+  function permit(courseId, automatic = false) {
+    const mode = automatic || permission(courseId) === 'auto' ? 'auto' : 'manual';
+    permissions.set(courseId, mode);
+    try { globalThis.localStorage?.setItem(permissionPrefix + courseId, mode); } catch { /* Keep permission for this session. */ }
+  }
+
+  function authorize(courseId) {
+    if (permitted(courseId)) return true;
+    if (!globalThis.confirm(t('Allow AI for this course? Selected text and your questions will be sent to ILMU. You can turn it off.'))) return false;
+    permit(courseId);
+    return true;
+  }
+
+  function revoke(courseId) {
+    permissions.delete(courseId);
+    try { globalThis.localStorage?.removeItem(permissionPrefix + courseId); } catch { /* Permission was session-only. */ }
+  }
+
+  function getOutline(key) {
+    if (!key) return null;
+    if (!outlines.has(key)) {
+      let cached;
+      try { cached = JSON.parse(globalThis.localStorage?.getItem(outlinePrefix + key) ?? 'null'); } catch { /* Use the current session. */ }
+      if (cached && Array.isArray(cached.topics) && Number.isInteger(cached.next) && Number.isInteger(cached.total)) outlines.set(key, cached);
+    }
+    return outlines.get(key);
+  }
+
+  function saveOutline(key, outline) {
+    outlines.set(key, outline);
+    try { globalThis.localStorage?.setItem(outlinePrefix + key, JSON.stringify({ ...outline, notice: '' })); } catch { /* Keep the current session. */ }
+  }
+
   function current(capture) {
     const file = activeFile();
     return file && capture.version === version && keyFor(file) === capture.key;
   }
-  function newSelection(file) {
+  function newSelection(file, analyze = true) {
     version++;
     selected = file;
     activeTopic = null;
@@ -76,6 +122,8 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     nodes['lesson-bot-answer'].replaceChildren();
     render();
     onSelection();
+    if (analyze && file?.status === 'indexed' && permission(file.courseId) === 'auto' && !read(file).next
+        && !outlining.has(outlineKey())) return run();
   }
 
   function showTopic(item) {
@@ -94,6 +142,8 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     const { view } = getScope();
     const file = activeFile();
     const shown = view === 'study';
+    nodes['lesson-bot-toggle'].title = t('AI study assistant. Click to ask a question.');
+    nodes['lesson-bot-minimize'].title = t('Minimize assistant');
     nodes['lesson-coach'].hidden = !shown;
     nodes['lesson-bot'].hidden = !shown;
     nodes['lesson-run'].hidden = nodes['lesson-original'].hidden = !file;
@@ -158,15 +208,6 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     }
   }
 
-  function approve(draft, question = '') {
-    const excerpts = draft.input.sources.map(({ id, excerpt }) => {
-      const ref = draft.references.get(id);
-      return `${ref.fileName} · ${locationText(ref)}\n${excerpt}`;
-    });
-    return globalThis.confirm(t('Send these selected excerpts to ILMU?') + '\n\n'
-      + (question ? `${t('Your question')}\n${question}\n\n` : '') + excerpts.join('\n\n'));
-  }
-
   async function run({ question = '' } = {}) {
     const asking = Boolean(question);
     const file = activeFile();
@@ -174,14 +215,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     const { language, map } = getScope();
     const topic = activeTopic;
     const capture = { version, key: keyFor(file) };
-    const invite = nodes['lesson-bot-access'].value.trim();
-    if (!invite) {
-      notice = t('Open the study assistant and enter the local access code once.');
-      nodes['lesson-bot'].open = true;
-      nodes['lesson-bot-access'].focus?.();
-      render();
-      return;
-    }
+    if (!authorize(file.courseId)) return;
     const previous = read(file);
     if (asking) askPending = true;
     else pending = true;
@@ -189,7 +223,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     render();
     try {
       let { pages } = await loadPages(file);
-      if (!current(capture) || (asking && topic !== activeTopic)) return;
+      if (!current(capture) || !permitted(file.courseId) || (asking && topic !== activeTopic)) return;
       if (asking && topic) {
         const selectedPage = pages.find(({ ref }) => ref.number === topic.ref.number && ref.kind === topic.ref.kind);
         if (selectedPage) {
@@ -205,11 +239,10 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
         notice = t('No indexed text is available for analysis.');
         return;
       }
-      if (!approve(draft, question)) return;
       notice = t('Reading the approved excerpts…');
       render();
-      const result = await requestLesson(draft, invite, { signal: AbortSignal.timeout(18000) });
-      if (!current(capture) || (asking && topic !== activeTopic)) return;
+      const result = await requestLesson(draft, '', { signal: AbortSignal.timeout(18000) });
+      if (!current(capture) || !permitted(file.courseId) || (asking && topic !== activeTopic)) return;
       if (result.status !== 'ready') {
         notice = t(result.reason === 'quota' ? 'The analysis limit has been reached. Your progress is saved.' : 'AI could not finish. The original is still available.');
         return;
@@ -224,9 +257,10 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
       } else {
         const topics = mergeBy(previous.topics, result.topics, item => topicKey(item.title));
         const quiz = mergeBy(previous.quiz, result.quiz, item => item.question);
-        save(file, { ...previous, title: previous.title || result.title, topics, quiz, next: draft.next, total: draft.total });
+        save(file, { ...previous, title: previous.next ? previous.title : result.title, topics, quiz, next: draft.next, total: draft.total });
         activeTopic ??= topics[0] ?? null;
         onProgress();
+        onFileTopics();
         renderOutline();
       }
     } catch {
@@ -235,6 +269,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
       if (current(capture)) {
         askPending = pending = false;
         render();
+        schedule();
       }
     }
   }
@@ -244,13 +279,17 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     list.replaceChildren();
     const { map, courseId } = getScope();
     const key = outlineKey();
-    const outline = outlines.get(key);
+    const outline = getOutline(key);
+    const allowed = permission(courseId) === 'auto';
+    nodes['lesson-auto-stop'].hidden = !allowed;
     nodes['lesson-outline-start'].disabled = !key || outlining.has(key) || (outline?.next > 0 && outline.next >= outline.total);
     nodes['lesson-outline-start'].textContent = t(outline?.next ? 'Analyze next outline section' : 'Generate AI outline');
     if (outlining.has(key)) nodes['lesson-outline-status'].textContent = t('Reading the approved excerpts…');
     else if (outline) nodes['lesson-outline-status'].textContent = outline.notice
       || t('{count}/{total} materials sampled.').replace('{count}', outline.next).replace('{total}', outline.total);
     else nodes['lesson-outline-status'].textContent = '';
+    nodes['lesson-auto-status'].textContent = outlining.has(key) || outline ? nodes['lesson-outline-status'].textContent
+      : allowed ? t('AI will organize the course once local indexing finishes.') : '';
     if (map?.courseId !== courseId) return;
     const groups = new Map();
     for (const file of map?.files ?? []) {
@@ -272,7 +311,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
           const topics = node('ul');
           for (const topic of lesson.topics) {
             const row = node('li');
-            row.append(action(topic.title, () => { newSelection(file); showTopic(topic); }));
+            row.append(action(topic.title, () => { newSelection(file, false); showTopic(topic); }));
             topics.append(row);
           }
           item.append(topics);
@@ -289,34 +328,68 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     return map?.courseId === courseId && map.materialRevision ? JSON.stringify([courseId, map.materialRevision, language]) : null;
   }
 
-  async function analyzeOutline() {
+  function schedule() {
+    const { map, courseId } = getScope();
     const key = outlineKey();
-    if (!key || outlining.has(key)) return;
+    if (timer && timerKey !== key) { clearTimeout(timer); timer = null; }
+    if (!key || timer || pending || askPending || outlining.has(key) || permission(courseId) !== 'auto'
+        || map.coverage?.partial || map.coverage?.unindexed) return;
+    const outline = getOutline(key);
+    if (outline && ((outline.total && outline.next >= outline.total) || deferred.get(key)?.blocked)) return;
+    const delay = deferred.get(key)?.until ? Math.max(1500, deferred.get(key).until - Date.now()) : 1500;
+    timerKey = key;
+    timer = setTimeout(() => { timer = null; if (outlineKey() === key && permission(courseId) === 'auto') void analyzeOutline(true); }, delay);
+    timer.unref?.();
+  }
+
+  async function analyzeOutline(automatic = false) {
+    const key = outlineKey();
+    if (!key || outlining.has(key) || pending || askPending) return schedule();
     const scope = getScope();
-    const invite = nodes['lesson-bot-access'].value.trim();
-    if (!invite) {
-      nodes['lesson-bot'].open = true;
-      nodes['lesson-bot-access'].focus?.();
-      nodes['lesson-outline-status'].textContent = t('Open the study assistant and enter the local access code once.');
-      return;
-    }
-    const previous = outlines.get(key) ?? { topics: [], next: 0, total: 0, notice: '' };
+    if (automatic ? permission(scope.courseId) !== 'auto' : !authorize(scope.courseId)) return;
+    if (!automatic) { permit(scope.courseId, true); deferred.delete(key); }
+    const previous = getOutline(key) ?? { topics: [], next: 0, total: 0, notice: '' };
     const pages = courseLessonPages(scope.map);
     const draft = lessonDraft({ file: { courseId: scope.courseId, fileName: scope.courseName || 'Course' },
       revision: scope.map.materialRevision, language: scope.language, pages, cursor: previous.next, operation: 'course' });
-    if (!draft || !approve(draft)) return;
+    if (!draft) {
+      saveOutline(key, { ...previous, total: pages.length, notice: t('No indexed text is available for analysis.') });
+      renderOutline();
+      return;
+    }
     outlining.add(key);
     renderOutline();
     try {
-      const result = await requestLesson(draft, invite, { signal: AbortSignal.timeout(18000) });
-      if (result.status !== 'ready') throw Error('Outline unavailable');
-      outlines.set(key, { topics: mergeBy(previous.topics, result.topics, topic => topic.ref.fileName + topic.title),
+      const result = await requestLesson(draft, '', { signal: AbortSignal.timeout(18000) });
+      if (!permitted(scope.courseId) || outlineKey() !== key) return;
+      if (result.status !== 'ready') {
+        if (result.reason === 'quota' && !deferred.has(key)) {
+          deferred.set(key, { until: Date.now() + 65_000 });
+          saveOutline(key, { ...previous, notice: t('AI is waiting for the next analysis window. Materials are still available.') });
+          return;
+        }
+        throw Error('Outline unavailable');
+      }
+      deferred.delete(key);
+      saveOutline(key, { topics: mergeBy(previous.topics, result.topics, topic => topic.ref.fileName + topic.title),
         next: draft.next, total: draft.total, notice: '' });
+      for (const file of scope.map.files) {
+        const mapped = result.topics.filter(({ ref }) => ref.fileName === file.fileName && ref.hash === file.hash);
+        if (!mapped.length) continue;
+        const lesson = read(file);
+        save(file, { ...lesson, topics: mergeBy(lesson.topics, mapped, item => topicKey(item.title)) });
+        if (activeFile()?.hash === file.hash) activeTopic ??= read(file).topics[0];
+      }
+      onFileTopics();
+      onProgress();
+      render();
     } catch {
-      outlines.set(key, { ...previous, notice: t('AI could not finish. The original is still available.') });
+      deferred.set(key, { blocked: true });
+      saveOutline(key, { ...previous, notice: t('AI paused this course. Select Generate AI outline to continue.') });
     } finally {
       outlining.delete(key);
       if (outlineKey() === key) renderOutline();
+      schedule();
     }
   }
 
@@ -345,6 +418,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
   }
 
   function discardCourse(courseId) {
+    revoke(courseId);
     const prefix = '[' + JSON.stringify(courseId) + ',';
     for (const key of memory.keys()) if (key.startsWith(storagePrefix + prefix)) memory.delete(key);
     for (const key of outlines.keys()) if (key.startsWith(prefix)) outlines.delete(key);
@@ -352,14 +426,19 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
       const storage = globalThis.localStorage;
       for (let index = (storage?.length ?? 0) - 1; index >= 0; index--) {
         const key = storage.key(index);
-        if (key?.startsWith(storagePrefix + prefix)) storage.removeItem(key);
+        if (key?.startsWith(storagePrefix + prefix) || key?.startsWith(outlinePrefix + prefix)) storage.removeItem(key);
       }
     } catch { /* Storage access is optional. */ }
     if (selected?.courseId === courseId) newSelection(null);
   }
 
   nodes['lesson-run'].addEventListener('click', () => run());
-  nodes['lesson-outline-start'].addEventListener('click', analyzeOutline);
+  nodes['lesson-outline-start'].addEventListener('click', () => analyzeOutline());
+  nodes['lesson-auto-stop'].addEventListener('click', () => { revoke(getScope().courseId); renderOutline(); });
+  nodes['lesson-bot-minimize'].addEventListener('click', () => {
+    nodes['lesson-bot'].open = false;
+    nodes['lesson-bot-toggle'].focus?.();
+  });
   nodes['lesson-original'].addEventListener('click', () => { const file = activeFile(); if (file) return openOriginal(file); });
   nodes['lesson-bot-form'].addEventListener('submit', event => {
     event.preventDefault();
@@ -367,6 +446,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     if (question) return run({ question });
   });
   return { select: newSelection, reset: () => newSelection(null), render, renderOutline, renderProgress, discardCourse,
+    permit, schedule, topicsFor: file => read(file).topics, selectTopic(file, topic) { newSelection(file, false); showTopic(topic); },
     isSelected(fileName, hash) { const file = activeFile(); return file?.fileName === fileName && file.hash === hash; },
     focusAssistant() { nodes['lesson-bot'].open = true; nodes['lesson-bot-question'].focus?.(); } };
 }

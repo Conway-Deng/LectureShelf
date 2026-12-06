@@ -51,6 +51,9 @@ export function lessonProviderResult(value, input) {
   if (echoedIntent !== undefined && (!parseLessonIntent(echoedIntent)
       || Object.keys(input.study).some(key => input.study[key] !== echoedIntent[key]))) return null;
   if (redundantList !== undefined && input.study.operation !== 'course') return null;
+  // Outline requests cannot publish exercises. Some Flash responses include
+  // them anyway; the outline still has to pass the original citation checks.
+  if (input.study.operation === 'course' && Array.isArray(content.quiz)) content.quiz = [];
   const unwrapEvidence = (item) => Array.isArray(item?.evidence) && item.evidence.length === 1
     ? { ...item, evidence: item.evidence[0] } : item;
   for (const key of ['topics', 'quiz']) if (Array.isArray(content[key])) content[key] = content[key].map(unwrapEvidence);

@@ -3,6 +3,8 @@ import { ORGANIZATION_API, ORGANIZATION_CONSENT_API, ORGANIZATION_GRANT_HEADER,
 import { prepareOrganization } from './shelf-organization-wire.mjs';
 import { MAX_EXCERPT, MAX_SOURCES } from './shelf-tutor-contract.mjs';
 
+export const LOCAL_STUDY_SESSION = '/api/local-study-session';
+
 export function courseAnalysisDraft(map, language) {
   if (!map?.materialRevision) return null;
   const sources = [];
@@ -52,14 +54,18 @@ export async function requestCourseAnalysis(draft, invite, { fetcher = globalThi
 }
 
 export async function openOrganizationRequest(input, invite, { fetcher = globalThis.fetch, signal } = {}) {
-  const headers = { 'Content-Type': 'application/json', 'X-Tutor-Invite': invite };
+  if (!invite) {
+    const session = await fetcher(LOCAL_STUDY_SESSION, { method: 'POST', credentials: 'same-origin', redirect: 'error', signal });
+    if (!session.ok) return { status: 'disabled', reason: 'local_session' };
+  }
+  const headers = { 'Content-Type': 'application/json', ...(invite && { 'X-Tutor-Invite': invite }) };
   const send = (path, body, extra) => fetcher(path, { method: 'POST', headers: { ...headers, ...extra },
     cache: 'no-store', redirect: 'error', credentials: 'same-origin', signal, body });
   const ready = await send(ORGANIZATION_READINESS_API);
   if (!ready.ok || (await ready.json()).status !== 'ready') return { status: 'disabled' };
   const body = JSON.stringify(input);
   const approval = await send(ORGANIZATION_CONSENT_API, body);
-  if (!approval.ok) return { status: 'error' };
+  if (!approval.ok) return { status: 'error', reason: await approval.json().then(value => value.reason, () => undefined) };
   const { grant } = await approval.json();
   if (typeof grant !== 'string' || !grant) return { status: 'error' };
   const response = await send(ORGANIZATION_API, body, { [ORGANIZATION_GRANT_HEADER]: grant });
