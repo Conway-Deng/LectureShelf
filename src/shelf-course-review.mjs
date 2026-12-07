@@ -4,6 +4,7 @@ import { practiceLanguageMatches } from './shelf-lesson-contract.mjs';
 import { gradeObjective, isUnansweredPractice } from './shelf-practice.mjs';
 
 const PRACTICE_RECORD = 'practice-v10';
+const REVIEW_VARIANT = 'practice-review-variant-v1';
 const REVIEW_ATTEMPT = 'practice-review-attempt-v1';
 const DAY = 24 * 60 * 60 * 1000;
 const INTERVALS = [1, 3, 7, 14, 30];
@@ -26,7 +27,7 @@ function recordCards(map, rows, now) {
         const ref = original?.ref;
         if (!sameSource(ref,question.ref) || ref.courseId !== map.courseId || !indexed.has(versionKey(ref))) continue;
         const id = JSON.stringify([run.id, original.id]);
-        const card = cards.get(id) ?? { id, practiceKey: row.id, question: original, alternative: null, events: new Map() };
+        const card = cards.get(id) ?? { id, practiceKey: row.id, question: original, alternative: null, variants: new Map(), events: new Map() };
         if (question.variantOf) card.alternative ??= question;
         const answer = run.answers?.[question.id];
         if (SCORED.has(answer?.status) && Number.isFinite(answer.createdAt) && answer.createdAt <= now) {
@@ -37,10 +38,17 @@ function recordCards(map, rows, now) {
     }
   }
   for (const row of rows) {
-    if (row.courseId !== map.courseId || row.type !== REVIEW_ATTEMPT) continue;
+    if (row.courseId !== map.courseId) continue;
     const event = row.value;
     const card = cards.get(event?.cardId);
-    if (card && SCORED.has(event.status) && Number.isFinite(event.at) && event.at <= now) card.events.set(`review:${row.id}`, event);
+    if (!card) continue;
+    if (row.type===REVIEW_ATTEMPT && SCORED.has(event.status) && Number.isFinite(event.at) && event.at<=now) {
+      card.events.set(`review:${row.id}`,event);
+    }
+    if (row.type===REVIEW_VARIANT && ['en','zh','ms'].includes(event.language) &&
+        sameSource(card.question.ref,event.question?.ref) && practiceLanguageMatches(event.question,event.language)) {
+      card.variants.set(event.language,event.question);
+    }
   }
   return cards;
 }
@@ -64,7 +72,7 @@ function scheduledCard(card) {
     }
   }
   if (dueAt === null) return null;
-  return { id: card.id, practiceKey: card.practiceKey, question: card.question, alternative: card.alternative, dueAt, level, lastResult };
+  return { id: card.id, practiceKey: card.practiceKey, question: card.question, alternative: card.alternative, variants:card.variants, dueAt, level, lastResult };
 }
 
 function scoreReview(question, input, grade) {
@@ -89,28 +97,42 @@ export function createCourseReview({ storage = createCourseStore(), clock = Date
     return { rows, cards: recordCards(map, rows, at) };
   }
   return {
-    async queue(map, { limit = 3, language } = {}) {
+    async queue(map, { limit = 3, language, includePast = false } = {}) {
       if (!map?.courseId || !Array.isArray(map.files)) return { cards: [], dueCount: 0, nextDueAt: null };
       const now = clock();
       const { cards } = await snapshot(map,now);
       const ordered = [...cards.values()].map(scheduledCard).filter(Boolean)
         .sort((left,right) => left.dueAt - right.dueAt || left.id.localeCompare(right.id));
-      const localized = language ? ordered.flatMap(card=>{
+      const localized = language ? ordered.flatMap(({variants,...card})=>{
+        const savedVariant=variants.get(language);
         const demo = card.id === JSON.stringify([`demo-${map.courseId}`,card.question.id]);
         if (demo) {
           const question=localizedDemoQuestion(card.question,language);
-          return question?[{...card,question,alternative:null}]:[];
+          return question?[{...card,question,alternative:savedVariant??null}]:[];
         }
         let savedLanguage;
         try { const key=JSON.parse(card.practiceKey); if(Array.isArray(key))savedLanguage=key.at(-1); } catch {}
         const matches = item=>item && practiceLanguageMatches(item,language);
         if ((savedLanguage && savedLanguage!==language)||(!matches(card.question)&&!matches(card.alternative))) return [];
-        return [{...card,question:matches(card.question)?card.question:card.alternative,alternative:matches(card.alternative)?card.alternative:null}];
-      }) : ordered;
+        return [{...card,question:matches(card.question)?card.question:card.alternative,
+          alternative:savedVariant??(matches(card.alternative)?card.alternative:null)}];
+      }) : ordered.map(({variants,...card})=>card);
       const due = localized.filter(card => card.dueAt <= now);
       const otherLanguageDue = ordered.filter(card=>card.dueAt<=now).length-due.length;
-      return { cards: due.slice(0,limit), dueCount: due.length, nextDueAt: localized[due.length]?.dueAt ?? null,
-        ...(language&&{otherLanguageDue}) };
+      return {cards:(includePast?localized:due).slice(0,limit),dueCount:due.length,nextDueAt:localized[due.length]?.dueAt??null,
+        ...(language&&{otherLanguageDue}),
+        ...(includePast&&{weakSources:ordered.filter(card=>card.dueAt<=now&&card.lastResult!=='correct')
+          .map(card=>({ref:card.question.ref,quote:card.question.quote}))})};
+    },
+
+    async saveVariant(map,{cardId,language,question}) {
+      if (!['en','zh','ms'].includes(language) || !question || !practiceLanguageMatches(question,language)) return null;
+      const {cards}=await snapshot(map,clock());
+      const card=cards.get(cardId);
+      if (!card||!scheduledCard(card)||!sameSource(card.question.ref,question.ref)||question.prompt===card.question.prompt) return null;
+      const value={cardId,language,question:{...question,id:`review-variant-${language}`}};
+      const stored=await storage.putIfAbsent(map.courseId,REVIEW_VARIANT,JSON.stringify([cardId,language]),value);
+      return stored.question;
     },
 
     async submit(map, { cardId, questionId, attemptId, input, grade }) {
@@ -123,7 +145,7 @@ export function createCourseReview({ storage = createCourseStore(), clock = Date
       if (prior) return { status: prior.status };
       const card = cards.get(cardId);
       if (!card || !scheduledCard(card)) return { status: 'unavailable' };
-      const question = [card.question,card.alternative].find(item => item?.id === questionId);
+      const question = [card.question,card.alternative,...card.variants.values()].find(item => item?.id === questionId);
       if (!question) return { status: 'unavailable' };
       const outcome = scoreReview(question,input,grade);
       if (!SCORED.has(outcome.status)) return outcome;

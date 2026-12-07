@@ -129,3 +129,22 @@ test('review localizes existing Example cards and keeps other-language practice 
   assert.equal(en.dueCount,1);
   assert.equal(en.cards[0].question.prompt,question.prompt);
 });
+
+
+test('inline variants stay bound to the original course, page, language and review schedule',async()=>{
+  const miss={1:{status:'incorrect',createdAt:start}};
+  const original={...question,explanation:'Constant factors do not change Big-O.'};
+  const {review}=fixture([practiceRecord([original],miss)]);
+  const prior=(await review.queue(map,{includePast:true,language:'en'})).cards[0];
+  const variant={...alternative,explanation:'Constant factors do not change Big-O.'};
+  assert.equal(await review.saveVariant(map,{cardId:prior.id,language:'en',question:{...variant,ref:{...ref,number:4}}}),null);
+  const saved=await review.saveVariant(map,{cardId:prior.id,language:'en',question:variant});
+  assert.equal(saved.prompt,alternative.prompt);
+  assert.equal((await review.queue(map,{includePast:true,language:'en'})).cards[0].alternative.id,saved.id);
+  assert.equal((await review.queue(map,{includePast:true,language:'en'})).weakSources[0].quote,original.quote);
+  assert.deepEqual(await review.submit(map,{cardId:prior.id,questionId:saved.id,attemptId:'variant-attempt',input:true}),{status:'correct'});
+  const after=await review.queue(map,{includePast:true,language:'en'});
+  assert.equal(after.dueCount,0);
+  assert.equal(after.cards[0].question.prompt,original.prompt);
+  assert.deepEqual(after.weakSources,[]);
+});

@@ -11,7 +11,7 @@ const emptyChat = () => [];
 const isComplete = value => value.total > 0 && value.next === value.total;
 
 export function createLessonWorkspace({ getScope, loadPages, openSource, openOriginal, onProgress, onSelection,
-  onFileTopics, onFileUnlocked = () => {}, onKnowledge = () => {}, onError = () => {}, getSplitView = () => false, isPublicAIReady = () => false, onOpenTopic = null, onOpenView = () => {}, onOpenAISettings = null, onReturnToReview = () => {}, canResetDemo = () => false, onResetDemo = () => {}, storage = createCourseStore(), t, locationText }) {
+  onFileTopics, onFileUnlocked = () => {}, onKnowledge = () => {}, onError = () => {}, getSplitView = () => false, isPublicAIReady = () => false, onOpenTopic = null, onOpenView = () => {}, onOpenAISettings = null, onReturnToReview = () => {}, storage = createCourseStore(), t, locationText }) {
   const get = id => document.getElementById(id);
   const ids = ['lesson-coach','lesson-title','lesson-intro','lesson-run','lesson-original','lesson-knowledge','lesson-status',
     'lesson-index','lesson-topics','lesson-detail','lesson-chat-form','lesson-chat-question','lesson-chat-submit',
@@ -21,7 +21,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     'lesson-ai-access','lesson-ai-invite','lesson-ask-material','lesson-bot-scope','lesson-bot-mode','lesson-bot-disclosure','lesson-course-notice'];
   const nodes = Object.fromEntries(ids.map(id => [id,get(id)]));
   const courseReview = createCourseReview({storage});
-  let progressRender = 0, reviewPracticeHost = null;
+  let progressRender = 0, reviewPracticeHost = null, reviewTab = 'topics';
   const courses = new Map(), loading = new Map(), deleted = new Set(), manual = new Map(), failures = new Map(), waiting = new Map();
   const chats = new Map(), consecutiveFailures = new Map();
   let chatScope = 'course', discussion = null;
@@ -605,16 +605,18 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     cached(p.courseId)?.practices.set(p.key,record);p.record=record;return true;
   }
   async function requestPractice(p,question,assessment,topic=null,lesson=null){
-    if(!practiceCurrent(p)||practiceBusy.has(p.courseId)||!await authorize(p.courseId)||!practiceCurrent(p)||practiceBusy.has(p.courseId))return {status:'cancelled'};
-    if(needsInvite()){nodes['lesson-bot'].open=true;p.errorReason='invite';p.error=textStatus('invite');render();return {status:'cancelled'};}
-    const controller=new AbortController();practiceBusy.set(p.courseId,controller);p.error='';p.errorReason='';render();
+    const isCurrent=p.isCurrent??(()=>practiceCurrent(p));
+    const update=p.isCurrent?()=>{}:render;
+    if(!isCurrent()||practiceBusy.has(p.courseId)||!await authorize(p.courseId)||!isCurrent()||practiceBusy.has(p.courseId))return {status:'cancelled'};
+    if(needsInvite()){nodes['lesson-bot'].open=true;p.errorReason='invite';p.error=textStatus('invite');update();return {status:'error',reason:'invite'};}
+    const controller=new AbortController();practiceBusy.set(p.courseId,controller);p.error='';p.errorReason='';update();
     try{
       const outcome=await locked(`lectureshelf-chat:${p.courseId}`,async()=>{
-        const rows=await storage.load(p.courseId);if(!rows.some(r=>r.type==='permission'&&r.id==='full-text-v6'&&r.value==='auto')||!practiceCurrent(p)||controller.signal.aborted)return {status:'cancelled'};
-        const scope=getScope(), allowed=new Set(p.group.materials.filter(({file})=>file.status==='indexed').map(({file})=>fileIdentity(file)));
-        const files=scope.map.files.filter(f=>allowed.has(fileIdentity(f))&&f.status==='indexed'&&(!topic?.ref||fileIdentity(f)===fileIdentity(topic.ref)));
+        const rows=await storage.load(p.courseId);if(!rows.some(r=>r.type==='permission'&&r.id==='full-text-v6'&&r.value==='auto')||!isCurrent()||controller.signal.aborted)return {status:'cancelled'};
+        const scope=getScope(), allowed=p.group&&new Set(p.group.materials.map(({file})=>fileIdentity(file)));
+        const files=scope.map.files.filter(f=>(!allowed||allowed.has(fileIdentity(f)))&&f.status==='indexed'&&(!topic?.ref||fileIdentity(f)===fileIdentity(topic.ref)));
         const fullPassages=(await Promise.all(files.map(f=>loadPages(f)))).flatMap(x=>x.pages||[]);
-        if(!practiceCurrent(p)||controller.signal.aborted)return {status:'cancelled'};
+        if(!isCurrent()||controller.signal.aborted)return {status:'cancelled'};
         const context={map:{...scope.map,files},courseName:scope.courseName,language:scope.language,question,fullPassages};
         const draft=lesson ? lessonPracticeDraft({...context,...lesson})
           : practiceFollowupDraft({...context,topic,assessment});
@@ -627,9 +629,9 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
         }
       });
       if(outcome===false)return {status:'error',reason:'busy'};
-      if(!practiceCurrent(p)||controller.signal.aborted)return {status:'cancelled'};
+      if(!isCurrent()||controller.signal.aborted)return {status:'cancelled'};
       return outcome||{status:'cancelled'};
-    }catch{return {status:'error',reason:controller.signal.aborted?'cancelled':'network'};}finally{practiceBusy.delete(p.courseId);if(practiceCurrent(p))render();}
+    }catch{return {status:'error',reason:controller.signal.aborted?'cancelled':'network'};}finally{practiceBusy.delete(p.courseId);if(isCurrent())update();}
   }
   async function generatePractice(p){
     if(!practiceCurrent(p)||p.generating||practiceBusy.has(p.courseId))return;
@@ -705,9 +707,9 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
   async function followupPractice(p,question,assessment,original,validate=null) {
     const topic={title:original.prompt,ref:original.ref,quote:original.quote};
     let result=await requestPractice(p,question,assessment,topic);
-    if(practiceCurrent(p)&&(retryablePracticeResponse(result?.reason)||(validate&&result?.status==='ready'&&!validate(result)))){
+    if((p.isCurrent?p.isCurrent():practiceCurrent(p))&&(retryablePracticeResponse(result?.reason)||(validate&&result?.status==='ready'&&!validate(result)))){
       const reminder=assessment==='variant'?' Use a different example from the original. Return exactly one question in the result array.'
-        :' Return only the requested JSON fields.';
+        :' Return one JSON object with result containing status, feedback and sourceId. Keep the status enum in English: correct, partial, incorrect, or uncertain. Use sourceId s1 and localize only the feedback.';
       result=await requestPractice(p,question+reminder,assessment,topic);
     }
     return result;
@@ -829,36 +831,135 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     start.className='primary';reviewPracticeHost.append(start);
   }
 
-  function renderReview(host,map,renderId) {
-    if(canResetDemo(map.courseId))host.append(action(t('Reset example progress'),async()=>{
-      if(globalThis.confirm?.(t('Restore the example study history for this course?')))await onResetDemo(map.courseId);
+  function renderReviewQuestion(host,map,card,q,isCurrent) {
+    const row=node('details');row.append(node('summary',q.prompt));host.append(row);
+    const feedback=node('p');feedback.setAttribute('role','status');
+    const source=node('details');
+    source.append(node('summary',t('Review source excerpt')),node('p',shortPracticeQuote(q.quote,true)),
+      node('small',q.ref.fileName+' · '+locationText(q.ref)));
+    let input=null, attemptId=crypto.randomUUID();
+    const check=action(t('Check answer'),async()=>{
+      if(!isCurrent()||check.disabled||input===null||input==='')return;
+      check.disabled=true;feedback.textContent='';
+      try{
+        let grade;
+        if(q.kind==='short_answer'&&!isUnansweredPractice(input)){
+          feedback.textContent=t('Thinking…');
+          const context={courseId:map.courseId,isCurrent};
+          const select=result=>{
+            const grade=parseGrade(result);
+            return grade&&assistantLanguageMatches(grade.feedback,language())?grade:null;
+          };
+          const result=await followupPractice(context,gradePrompt(language(),q,input),'grade',q,select);
+          if(!isCurrent())return;
+          grade=select(result);
+          if(!grade){
+            feedback.textContent=result.reason?textStatus(result.reason):t('Review scoring unavailable. Your answer is still here.');
+            return;
+          }
+        }
+        if(!isCurrent()||!currentRef(q.ref))return;
+        const {status}=await courseReview.submit(map,{cardId:card.id,questionId:q.id,attemptId,input,grade});
+        if(!['correct','incorrect','partial'].includes(status)){feedback.textContent=t('Review scoring unavailable. Your answer is still here.');return;}
+        const answer=q.kind==='true_false'?t(q.answer?'True':'False'):q.kind==='single_choice'?q.options[q.answer]:q.answer;
+        feedback.textContent=`${t({correct:'Correct.',incorrect:'Try again.',partial:'Partially correct'}[status])} ${t('Reference answer')}: ${answer}. ${grade?.feedback??q.explanation}`;
+        attemptId=crypto.randomUUID();
+      }catch{feedback.textContent=t('Could not save practice.');}
+      finally{check.disabled=false;}
+    });
+    if(q.kind==='short_answer'){
+      const field=node('textarea');field.rows=3;field.maxLength=900;field.setAttribute('aria-label',t('Your answer'));
+      field.addEventListener('input',()=>{input=field.value.trim();});row.append(field);
+    }else{
+      const options=q.kind==='true_false'?[[true,t('True')],[false,t('False')]]:q.options.map((option,index)=>[index,option]);
+      const buttons=options.map(([value,label])=>{
+        const button=action(label,()=>{if(check.disabled)return;input=value;for(const option of buttons)option.setAttribute('aria-pressed',String(option===button));});
+        button.setAttribute('aria-pressed','false');return button;
+      });
+      row.append(...buttons);
+    }
+    row.append(check,feedback,source);
+    return row;
+  }
+
+  function renderReview(host,map,lessons,renderId) {
+    const panel=node('div'),controls=node('div');
+    controls.className='practice-focus-bar';
+    let session=0;
+    const viewIsCurrent=()=>progressRender===renderId&&getScope().view==='progress'&&activeScope(map.courseId)?.map.materialRevision===map.materialRevision;
+    const tabs=[['topics','Review weak topics'],['questions','Review mistakes and similar questions']];
+    const buttons=tabs.map(([key,label])=>action(t(label),()=>{
+      reviewTab=key;return populate();
     }));
-    const list=node('div');host.append(list);
-    void courseReview.queue(map,{language:language()}).then(({cards,dueCount,nextDueAt,otherLanguageDue})=>{
-      if(progressRender!==renderId)return;
-      list.append(node('p',dueCount?t('{count} questions due').replace('{count}',dueCount):nextDueAt
-        ? `${t('Next review')} · ${new Intl.DateTimeFormat(language(),{dateStyle:'medium'}).format(nextDueAt)}`
-        : t('Missed questions will appear here after practice.')));
-      if(otherLanguageDue)list.append(node('p',t('Switch languages to review {count} additional saved questions.').replace('{count}',otherLanguageDue)));
-      for(const card of cards){
-        const q=card.alternative?.kind!=='short_answer'&&card.alternative?card.alternative:card.question;
-        const row=node('details');row.append(node('summary',q.prompt),cite(q.ref,undefined,shortPracticeQuote(q.quote,true)));
-        if(q.kind!=='short_answer'){
-          const answerOptions=q.kind==='true_false'?[[true,t('True')],[false,t('False')]]:q.options.map((option,index)=>[index,option]);
-          const attemptId=crypto.randomUUID(),feedback=node('p');
-          const buttons=answerOptions.map(([input,label])=>action(label,async()=>{
-            if(buttons.some(button=>button.disabled))return;
-            buttons.forEach(button=>button.disabled=true);
-            try {
-              const {status}=await courseReview.submit(map,{cardId:card.id,questionId:q.id,attemptId,input});
-              feedback.textContent=`${t(status==='correct'?'Correct.':'Try again.')} ${q.explanation}`;
-            } catch {feedback.textContent=t('Could not save practice.');buttons.forEach(button=>button.disabled=false);}
-          }));
-          row.append(...buttons,feedback);
-        }else row.append(node('p',q.explanation));
-        list.append(row);
+    for(const button of buttons)button.className='secondary practice-focus-pill';
+    controls.append(...buttons);host.append(controls,panel);
+    async function populate(){
+      const id=++session,lang=language();
+      const isCurrent=()=>viewIsCurrent()&&session===id&&language()===lang;
+      buttons.forEach((button,index)=>button.setAttribute('aria-pressed',String(tabs[index][0]===reviewTab)));
+      panel.replaceChildren(node('p',t('Loading review…')));
+      try{
+        const {cards,dueCount,nextDueAt,otherLanguageDue,weakSources}=await courseReview.queue(map,{language:lang,includePast:true,limit:Infinity});
+        if(!isCurrent())return;
+        panel.replaceChildren();
+        if(reviewTab==='topics'){
+          const topics=lessons.flatMap(([file,info])=>practiceTopics({materials:[{file,info}]}).map(({topic})=>{
+            const missed=weakSources.some(({ref,quote})=>fileIdentity(ref)===fileIdentity(topic.ref)&&ref.kind===topic.ref.kind&&ref.number===topic.ref.number
+              && (quote===topic.quote||quote?.includes(topic.quote)||topic.quote?.includes(quote)));
+            return {file,topic,missed,unread:!info.done.includes(topicIdentity(topic))};
+          })).filter(item=>item.missed||item.unread).sort((left,right)=>Number(right.missed)-Number(left.missed));
+          if(!topics.length)panel.append(node('p',t('No weak or unstudied topics to review yet.')));
+          for(const {file,topic,missed} of topics){
+            const text=localTopic(topic);
+            const row=node('details');row.append(node('summary',text.title),
+              node('small',t(missed?'Linked to a missed answer':'Not marked as studied')),node('small',file.fileName));
+            rich(row,text.explanation);
+            panel.append(row);
+          }
+          return;
+        }
+        panel.append(node('p',dueCount?t('{count} questions due').replace('{count}',dueCount):nextDueAt
+          ? `${t('Next review')} · ${new Intl.DateTimeFormat(lang,{dateStyle:'medium'}).format(nextDueAt)}`
+          : t('Missed questions will appear here after practice.')));
+        if(otherLanguageDue)panel.append(node('p',t('Switch languages to review {count} additional saved questions.').replace('{count}',otherLanguageDue)));
+        for(const card of cards){
+          const q=card.question;
+          const row=renderReviewQuestion(panel,map,card,q,isCurrent);
+          const variants=node('div');
+          row.append(variants);
+          if(card.alternative&&card.alternative.id!==q.id){
+            renderReviewQuestion(variants,map,card,card.alternative,isCurrent).open=false;
+            continue;
+          }
+          const feedback=node('p');feedback.setAttribute('role','status');
+          const make=action(t('Try a similar question'),async()=>{
+            if(make.disabled||!isCurrent())return;
+            make.disabled=true;feedback.textContent=t('Thinking…');
+            try{
+              const context={courseId:map.courseId,isCurrent};
+              const select=result=>{
+                const candidate=verifiedVariant([q],q,result);
+                return candidate&&practiceLanguageMatches(candidate,lang)?candidate:null;
+              };
+              const result=await followupPractice(context,practicePrompt(lang,q.prompt,q),'variant',q,select);
+              if(!isCurrent())return;
+              const variant=select(result);
+              if(!variant){feedback.textContent=result.reason?textStatus(result.reason):t('Could not generate a verified variant. Retry.');return;}
+              const saved=await courseReview.saveVariant(map,{cardId:card.id,language:lang,question:variant});
+              if(!isCurrent())return;
+              if(!saved){feedback.textContent=t('Could not save practice.');return;}
+              variants.replaceChildren();
+              renderReviewQuestion(variants,map,card,saved,isCurrent).open=true;
+            }catch{feedback.textContent=t('Could not save practice.');}
+            finally{make.disabled=false;}
+          });
+          variants.append(make,feedback);
+        }
+      } catch {
+        if(isCurrent())panel.replaceChildren(node('p',t('Could not load review.')));
       }
-    }).catch(()=>{if(progressRender===renderId)list.append(node('p',t('Could not load review.')));});
+    }
+    void populate();
   }
 
   function renderProgress() {
@@ -874,7 +975,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
         renderMixedReview();
       }
       const review=node('section');review.className='v10-practice';review.append(node('h3',t('Review')));host.append(review);
-      renderReview(review,map,renderId);
+      renderReview(review,map,lessons,renderId);
     }
     const total=lessons.reduce((sum,[,l])=>sum+l.topics.length,0),done=lessons.reduce((sum,[,l])=>sum+l.topics.filter(k=>l.done.includes(topicIdentity(k))).length,0);
     host.append(node('p',total?t('{count}/{total} AI topics studied.').replace('{count}',done).replace('{total}',total):t('Analyze a material to start tracking your knowledge points.')));
@@ -905,13 +1006,9 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
       host.append(node('h3',`${t('Lesson practice')} · ${group.title||group.number}`));
       host.append(node('p',t('{correct}/{total} graded answers correct').replace('{correct}',verified.filter(a=>a.status==='correct').length).replace('{total}',verified.length)));
       if(answers.length>verified.length) host.append(node('p',`${answers.length-verified.length} · ${t('Awaiting score')}`));
-      for(const q of record.questions){
-        const a=record.answers[q.id];
-        if(a&&['incorrect','partial'].includes(a.status)){host.append(node('p',q.prompt),cite(q.ref,undefined,shortPracticeQuote(q.quote,true)));}
-      }
     }
     const weak=lessons.flatMap(([file,lesson])=>lesson.quiz.filter(q=>lesson.quizAnswers?.[q.question]!==undefined&&lesson.quizAnswers[q.question]!==q.correct).map(q=>({file,q})));
-    if(weak.length){host.append(node('h3',t('Review missed questions')));for(const {q} of weak){const row=node('p',q.question);row.append(cite(q.ref,undefined,q.quote));host.append(row);}}
+    if(weak.length){host.append(node('h3',t('Review missed questions')));for(const {q} of weak){const row=node('details');row.append(node('summary',q.question),node('p',q.explanation));host.append(row);}}
     const exportBtn=get('progress-export-sheet');
     if(exportBtn)exportBtn.hidden=!(total>0||hasPracticeRecords);
   }

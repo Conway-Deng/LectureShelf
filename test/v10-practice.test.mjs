@@ -404,7 +404,14 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  const laterText='A universal quantifier applies to every member of the domain.';
  records.push({type:'file-v8',id:fileIdentity(later),value:{...blankAnalysis(),next:1,total:1,topics:[{title:'Quantifiers',explanation:laterText,ref:laterPage,quote:laterText}]}});
  scope.map.files.push(later);
- const storage={load:async()=>records,put:async(_course,type,id,value)=>{const row=records.find(row=>row.type===type&&row.id===id);if(row)row.value=structuredClone(value);else records.push({type,id,value:structuredClone(value)});}};
+ const reviewQuestion={...q,id:'original',kind:'true_false',prompt:'全称量词只适用于一个成员吗？',answer:false,explanation:'全称量词对域中的每个成员都适用。',ref:laterPage,quote:laterText};
+ const reviewKey=practiceKey(scope.map.materialRevision,{number:2,materials:[{file:later}]},'zh');
+ records.push({courseId:scope.courseId,type:'practice-v10',id:reviewKey,value:{id:'due',questions:[reviewQuestion],answers:{original:{status:'incorrect',createdAt:Date.now()-1000}},index:0}});
+ const storage={load:async()=>records,putIfAbsent:async(courseId,type,id,value)=>{
+   const previous=records.find(record=>record.type===type&&record.id===id);
+   if(previous)return previous.value;
+   records.push({courseId,type,id,value:structuredClone(value)});return value;
+ },put:async(_course,type,id,value)=>{const row=records.find(row=>row.type===type&&row.id===id);if(row)row.value=structuredClone(value);else records.push({type,id,value:structuredClone(value)});}};
  let calls=0,variantCalls=0,chatCalls=0,mixedCalls=0,generalCalls=0,openedView;
  globalThis.fetch=async(url,options)=>{
   if(url==='/api/local-study-session')return new Response(null,{status:204});
@@ -438,6 +445,11 @@ test('saved practice recovers after two malformed score replies and keeps Next q
    return Response.json(assessmentProviderResult({result},input));
   }
   if(input.study.assessment==='variant'){
+   if(input.language==='zh'){
+    assert.equal(input.sources.length,1);
+    assert.equal(input.sources[0].versionHash,later.hash);
+    return Response.json(assessmentProviderResult({result:{kind:'true_false',prompt:'只要存在反例，全称命题就不成立吗？',answer:true,explanation:'全称量词要求每个对象都满足条件，一个反例就能推翻它。',sourceId:'s1'}},input));
+   }
    const duplicate='Give an assignment that falsifies the implication.';
    const prompt=++variantCalls===1?duplicate:'Does a false antecedent ever make implication false?';
    return Response.json(assessmentProviderResult({result:{kind:'true_false',prompt,answer:'false',explanation:q.explanation,sourceId:'s1'}},input));
@@ -501,6 +513,23 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  await find('lesson-progress','Next question').click();
  assert.ok(find('lesson-progress','Practice complete'));
  assert.equal(find('lesson-progress','Continue to next lesson'),undefined);
+
+ workspace.renderProgress();
+ await find('lesson-progress','Review weak topics').click();
+ assert.ok(find('lesson-progress','Linked to a missed answer'));
+ assert.ok(find('lesson-progress','Quantifiers'));
+ assert.equal(find('lesson-progress','Reset example progress'),undefined);
+ await find('lesson-progress','Review mistakes and similar questions').click();
+ assert.equal(scope.view,'progress');
+ assert.ok(find('lesson-progress',reviewQuestion.prompt));
+ await find('lesson-progress','Try a similar question').click();
+ const generated=find('lesson-progress','只要存在反例，全称命题就不成立吗？');
+ assert.ok(generated);
+ const variantRow=[...walk(get('lesson-progress'))].find(item=>item.tag==='details'&&item.children.includes(generated));
+ [...walk(variantRow)].find(item=>item.textContent==='True').click();
+ await [...walk(variantRow)].find(item=>item.textContent==='Check answer').click();
+ assert.ok(records.some(row=>row.type==='practice-review-attempt-v1'&&row.value.status==='correct'));
+ assert.equal(scope.view,'progress');
 
  for(const view of ['courses','import','study','progress']){
   scope.view=view;
