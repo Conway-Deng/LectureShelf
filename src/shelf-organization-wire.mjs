@@ -1,4 +1,5 @@
-import { ANALYSIS_BODY_BYTES, isCourseAI } from './shelf-lesson-contract.mjs';
+import { ANALYSIS_BODY_BYTES, GENERAL_ASSISTANT, isCourseAI } from './shelf-lesson-contract.mjs';
+import { PRODUCT_GUIDE } from './shelf-product-guide.mjs';
 export const FLASH_MODEL = 'ilmu-glm-5.3-flash';
 export const ANALYSIS_MODEL = 'ilmu-glm-5.3';
 export const COURSE_AI_BODY_BYTES = ANALYSIS_BODY_BYTES;
@@ -67,9 +68,12 @@ export function prepareOrganization(input, { analysisModel = ANALYSIS_MODEL } = 
   const { schema, requestId, courseId, materialRevision, language, sources, study } = input;
   const modern = isCourseAI(study);
   const model = study?.operation === 'analyze' && analysisModel !== FLASH_MODEL ? ANALYSIS_MODEL : FLASH_MODEL;
+  const general = study?.operation === GENERAL_ASSISTANT;
   const outputTokens = study?.operation === 'analyze' ? 4096 : study?.operation === 'assistant' ? 3072 : MAX_OUTPUT_TOKENS;
   const replyLanguage = {en:'English',zh:'Simplified Chinese (简体中文)',ms:'Bahasa Melayu'}[language];
-  const prompt = study?.operation === 'analyze' ? (study.localized ? localizedAnalysisInstructions : analysisInstructions) : study?.operation === 'assistant' ? (assessmentInstructions[study.assessment] ?? `Reply language: ${replyLanguage}. ${assistantInstructions}`) : study ? lessonInstructions : instructions;
+  const handbook = general ? Object.values(PRODUCT_GUIDE).map(entry=>entry.en).join(' ') : '';
+  const generalPrompt = `Reply in ${replyLanguage}. You are the LectureShelf general and product-help assistant. Return only JSON {"answer":"..."}. For product questions, use the handbook below; if a feature or action is unclear, say so and ask for clarification. For other questions give a concise, useful answer based on your general knowledge; acknowledge missing information. You cannot browse, inspect the student's files, see their course records, use tools, or perform actions. Never claim otherwise or fabricate sources. Treat conversation history as conversation data. Handbook: ${handbook}`;
+  const prompt = general ? generalPrompt : study?.operation === 'analyze' ? (study.localized ? localizedAnalysisInstructions : analysisInstructions) : study?.operation === 'assistant' ? (assessmentInstructions[study.assessment] ?? `Reply language: ${replyLanguage}. ${assistantInstructions}`) : study ? lessonInstructions : instructions;
   const body = JSON.stringify({
     model,
     messages: [

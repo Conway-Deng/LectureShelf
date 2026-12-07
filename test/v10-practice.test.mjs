@@ -405,12 +405,20 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  records.push({type:'file-v8',id:fileIdentity(later),value:{...blankAnalysis(),next:1,total:1,topics:[{title:'Quantifiers',explanation:laterText,ref:laterPage,quote:laterText}]}});
  scope.map.files.push(later);
  const storage={load:async()=>records,put:async(_course,type,id,value)=>{const row=records.find(row=>row.type===type&&row.id===id);if(row)row.value=structuredClone(value);else records.push({type,id,value:structuredClone(value)});}};
- let calls=0,variantCalls=0,chatCalls=0,mixedCalls=0;
+ let calls=0,variantCalls=0,chatCalls=0,mixedCalls=0,generalCalls=0,openedView;
  globalThis.fetch=async(url,options)=>{
   if(url==='/api/local-study-session')return new Response(null,{status:204});
   if(url.endsWith('/readiness'))return Response.json({status:'ready'});
   if(url.endsWith('/consent'))return Response.json({grant:'g'});
   const input=JSON.parse(options.body);
+  if(input.study.operation==='assistant-general'){
+   generalCalls++;
+   assert.deepEqual(input.sources,[]);
+   assert.equal(input.language,'ms');
+   assert.ok(!JSON.stringify(input).includes(q.quote));
+   const {lessonProviderResult}=await import('../src/shelf-lesson-contract.mjs');
+   return Response.json(lessonProviderResult({answer:'Ini ialah hasil fotosintesis dan sebabnya.'},input));
+  }
   if(!input.study.assessment){
    assert.equal(input.language,'zh');
    assert.equal(input.study.question,'我是不是把两个命题写反了？');
@@ -438,7 +446,7 @@ test('saved practice recovers after two malformed score replies and keeps Next q
   if(++calls<=2)return Response.json({reason:'invalid_response'},{status:503});
   return Response.json(assessmentProviderResult({result:{status:'partial',feedback:'Include a false consequent.',sourceId:'s1'}},input));
  };
- const workspace=createLessonWorkspace({getScope:()=>scope,storage,loadPages:async f=>({pages:[f.hash===later.hash?{ref:laterPage,text:laterText}:{ref:page,text:q.quote}]}),openSource:()=>{},openOriginal:()=>{},onProgress:()=>{},onSelection:()=>{},onFileTopics:()=>{},t:x=>x,locationText:r=>String(r.number)});
+ const workspace=createLessonWorkspace({getScope:()=>scope,storage,loadPages:async f=>({pages:[f.hash===later.hash?{ref:laterPage,text:laterText}:{ref:page,text:q.quote}]}),openSource:()=>{},openOriginal:()=>{},onProgress:()=>{},onSelection:()=>{},onFileTopics:()=>{},onOpenView:view=>{openedView=view;},t:x=>x,locationText:r=>String(r.number)});
  await workspace.permit(file.courseId,true);
  workspace.renderOutline();
  find('lesson-outline','Lesson practice').click();
@@ -493,4 +501,27 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  await find('lesson-progress','Next question').click();
  assert.ok(find('lesson-progress','Practice complete'));
  assert.equal(find('lesson-progress','Continue to next lesson'),undefined);
+
+ for(const view of ['courses','import','study','progress']){
+  scope.view=view;
+  workspace.render();
+  assert.equal(get('lesson-bot').hidden,false);
+  assert.equal(get('lesson-bot-send').disabled,false);
+ }
+ scope.courseId=null;scope.map=null;scope.view='import';
+ workspace.render();
+ const askBot=question=>{
+  get('lesson-bot-question').value=question;
+  return get('lesson-bot-form').handlers.submit({preventDefault(){}});
+ };
+ await askBot('怎么导入文件？');
+ assert.equal(generalCalls,0);
+ find('lesson-bot-answer','Go to Import').click();
+ assert.equal(openedView,'import');
+ await askBot('Bagaimana fotosintesis berfungsi?');
+ assert.equal(generalCalls,1);
+ assert.ok(find('lesson-bot-answer','Ini ialah hasil fotosintesis dan sebabnya.'));
+ assert.equal(chat.value.length,1);
+ workspace.clearGeneralChat();
+ assert.equal(find('lesson-bot-answer','Ini ialah hasil fotosintesis dan sebabnya.'),undefined);
 });

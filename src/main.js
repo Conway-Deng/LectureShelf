@@ -271,6 +271,7 @@ const lessonWorkspace = createLessonWorkspace({
   onOpenAISettings: openAISettings,
   onOpenTopic: (file, topic) => { showView('study'); lessonWorkspace.selectTopic(file, topic); },
   onKnowledge: () => { state.splitView = false; clearStudySelection(); if(els.app.dataset.materials==='true')setStudyMode('topics'); },
+  onOpenView: showView,
   onReturnToReview: () => { state.splitView = false; clearStudySelection(); showView('progress'); },
   canResetDemo: id => state.authSession?.email?.toLowerCase()===DEFAULT_DEMO_ACCOUNT.email && DEMO_COURSES.some(preset=>findDemoCourse(preset)?.id===id),
   onResetDemo: id => prepareDemoProgress(id,true),
@@ -2720,6 +2721,7 @@ async function completeSignIn(account) {
 }
 
 function signOut() {
+  lessonWorkspace.clearGeneralChat();
   clearAuthSession();
   state.authSession = null;
   els.app.hidden = true;

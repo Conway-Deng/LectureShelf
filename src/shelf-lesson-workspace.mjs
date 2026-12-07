@@ -1,8 +1,9 @@
-import { ANALYSIS_SCHEMA, ANALYSIS_RECORD, orderedAnalysisFiles, topicText, allChunks, pruneAnalysisChunks, analysisDraft, analysisRetryPlan, assistantDraft, lessonPracticeDraft, practiceFollowupDraft, blankAnalysis, clip, fileIdentity, groupLessons, mergeAnalysis, mainTopics, sendCourseAI, topicIdentity } from './shelf-course-engine.mjs';
+import { ANALYSIS_SCHEMA, ANALYSIS_RECORD, orderedAnalysisFiles, topicText, allChunks, pruneAnalysisChunks, analysisDraft, analysisRetryPlan, answerLanguage, assistantDraft, generalAssistantDraft, lessonPracticeDraft, practiceFollowupDraft, blankAnalysis, clip, fileIdentity, groupLessons, mergeAnalysis, mainTopics, sendCourseAI, topicIdentity } from './shelf-course-engine.mjs';
 import { practiceKey, parsePractice, parseGrade, gradeObjective, isUnansweredPractice, lessonPracticePrompt, practicePrompt, gradePrompt, retryablePracticeResponse, verifiedVariant } from './shelf-practice.mjs';
 import { assistantLanguageMatches, isAdministrativeTopic, practiceLanguageMatches, shortPracticeQuote } from './shelf-lesson-contract.mjs';
 import { createCourseStore } from './shelf-course-store.mjs';
 import { createCourseReview } from './shelf-course-review.mjs';
+import { isProductQuestion, productHelp } from './shelf-product-guide.mjs';
 
 const consentText = 'Allow course AI? All extractable text from current and future course materials, plus your questions, will be sent to ILMU. Originals remain on this device. You can pause AI at any time.';
 const COURSE_REVIEW = -2;
@@ -10,20 +11,25 @@ const emptyChat = () => [];
 const isComplete = value => value.total > 0 && value.next === value.total;
 
 export function createLessonWorkspace({ getScope, loadPages, openSource, openOriginal, onProgress, onSelection,
-  onFileTopics, onFileUnlocked = () => {}, onKnowledge = () => {}, onError = () => {}, getSplitView = () => false, isPublicAIReady = () => false, onOpenTopic = null, onOpenAISettings = null, onReturnToReview = () => {}, canResetDemo = () => false, onResetDemo = () => {}, storage = createCourseStore(), t, locationText }) {
+  onFileTopics, onFileUnlocked = () => {}, onKnowledge = () => {}, onError = () => {}, getSplitView = () => false, isPublicAIReady = () => false, onOpenTopic = null, onOpenView = () => {}, onOpenAISettings = null, onReturnToReview = () => {}, canResetDemo = () => false, onResetDemo = () => {}, storage = createCourseStore(), t, locationText }) {
   const get = id => document.getElementById(id);
   const ids = ['lesson-coach','lesson-title','lesson-intro','lesson-run','lesson-original','lesson-knowledge','lesson-status',
     'lesson-index','lesson-topics','lesson-detail','lesson-chat-form','lesson-chat-question','lesson-chat-submit',
     'lesson-quiz','lesson-quiz-title','lesson-outline','lesson-progress','lesson-outline-start',
     'lesson-auto-stop','lesson-whats-new','lesson-bot','lesson-bot-context','lesson-bot-toggle','lesson-bot-minimize',
     'lesson-bot-expand','lesson-bot-form','lesson-bot-question','lesson-bot-answer','lesson-bot-send','lesson-bot-stop','lesson-bot-status',
-    'lesson-ai-access','lesson-ai-invite','lesson-ask-material','lesson-bot-scope','lesson-course-notice'];
+    'lesson-ai-access','lesson-ai-invite','lesson-ask-material','lesson-bot-scope','lesson-bot-mode','lesson-bot-disclosure','lesson-course-notice'];
   const nodes = Object.fromEntries(ids.map(id => [id,get(id)]));
   const courseReview = createCourseReview({storage});
   let progressRender = 0, reviewPracticeHost = null;
   const courses = new Map(), loading = new Map(), deleted = new Set(), manual = new Map(), failures = new Map(), waiting = new Map();
   const chats = new Map(), consecutiveFailures = new Map();
   let chatScope = 'course', discussion = null;
+  let botMode=null, botView=null, composerScope=null;
+  let generalChat=[], generalRequest=null, generalWaiting=null;
+  const hasCourseText=(scope=getScope())=>Boolean(scope.courseId && scope.map?.courseId===scope.courseId
+    && scope.map.files.some(file=>file.status==='indexed'));
+  const generalMode=(scope=getScope())=>!hasCourseText(scope)||(botMode??(scope.view==='study'?'course':'general'))==='general';
   let selected = null, activeTopic = null, timer = null;
   const MAX_CONCURRENT = 2;
   const activeJobs = new Map();
@@ -66,7 +72,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     const question=practice?.record?.questions[practice.index];
     return chatScope==='material' && discussion && question?.id===discussion.id && practice.key===discussion.key && currentRef(discussion.ref) ? discussion : null;
   }
-  function focusMaterial(topic = null) { discussion=null; if (topic) activeTopic=topic; chatScope='material'; nodes['lesson-bot'].open=true; render(); nodes['lesson-bot-question'].focus?.(); }
+  function focusMaterial(topic = null) { botMode='course';discussion=null; if (topic) activeTopic=topic; chatScope='material'; nodes['lesson-bot'].open=true; render(); nodes['lesson-bot-question'].focus?.(); }
   const textStatus = reason => t(({busy:'AI is busy. Retry when the current request finishes.',provider_rate_limit:'ILMU is rate limiting requests. Retry later.',provider_auth:'AI access could not be verified. Check the server access configuration.',invite:'An access code is required for this shared preview.',emergency_budget:'The server emergency budget has been reached.',disabled:'AI is not enabled on this server.',local_session:'Local AI backend is not running. Use npm start with ILMU API configured, or continue reading & searching locally.',missing_secret:'ILMU API key is not configured on this server. Local reading and search remain available.',ledger_unavailable:'AI usage ledger is unavailable on this server.',no_indexed_text:'No indexed text is available for analysis.',no_practice_sources:'No verified core-concept excerpts were found for this practice. Finish analyzing the lesson or choose a different concept.',invalid_response:'AI returned an invalid or unverified result. Retry this part.',timeout:'AI response timed out. Saved analysis is kept.',response_truncated:'The AI response was incomplete. Saved analysis is kept.',provider_context:'The provider could not accept this amount of text.',provider_bad_request:'The provider rejected the request. Check the AI server configuration.',provider_unavailable:'AI provider is temporarily unavailable.',network:'Connection interrupted. Saved analysis is kept.',input_limit:'This material exceeds the request size limit.',storage:'Could not save AI progress. Analysis paused to avoid duplicate work.'})[reason] || 'AI could not finish. Your saved work and originals are available.');
   const notify = id => { if (!deleted.has(id) && getScope().courseId === id) { render(); renderOutline(); renderProgress(); onFileTopics(); } };
 
@@ -256,10 +262,10 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
   }
   function renderChat() {
     const id=getScope().courseId, target=nodes['lesson-bot-answer'];
-    const history=courseChat(id);
+    const general=generalMode(), history=general?generalChat:courseChat(id);
     const old=target.scrollTop || 0, bottom=(target.scrollHeight||0)-old-(target.clientHeight||0)<90;
     target.replaceChildren();
-    if(!history.length) { const intro=bubble('assistant',t('Ask about any material in this course. Your conversation stays with this course.')); target.append(intro); }
+    if(!history.length) { const intro=bubble('assistant',t(general?'Ask how to use LectureShelf, or ask a general question.':'Ask about any material in this course. Your conversation stays with this course.')); target.append(intro); }
     for(const turn of history) {
       const user=bubble('learner',turn.question);if(turn.material)user.append(node('small',turn.material+(turn.page?' · '+t('Page')+' '+turn.page:'')));target.append(user);
       const error=turn.reason==='response_language'?t('The assistant replied in a different language. Please try again.')
@@ -267,7 +273,8 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
       const answer=bubble('assistant',turn.status==='pending'?t('Thinking…'):turn.status==='complete'?turn.answer:turn.status==='interrupted'?t('That reply did not finish. You can ask again.'):error);
       if(turn.status==='complete') {
         const sources=node('div'); sources.className='lesson-turn-actions';
-        if(!turn.sources?.length) sources.append(node('small',t('General explanation · not verified by course excerpts')));
+        if(turn.view) sources.append(action(t({import:'Go to Import',courses:'Go to My courses',study:'Go to Study Space',progress:'Go to Progress'}[turn.view]),()=>onOpenView(turn.view)));
+        else if(!turn.localHelp&&!turn.sources?.length) sources.append(node('small',t('General explanation · not verified by course excerpts')));
         else for(const {ref,quote} of turn.sources) sources.append(cite(ref,undefined,quote));
         answer.append(sources);
       } else if(turn.status!=='pending') answer.append(action(t('Retry question'),()=>{nodes['lesson-bot-question'].value=turn.question;nodes['lesson-bot-question'].focus?.();}));
@@ -277,15 +284,16 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     const promptsHost=get('lesson-bot-prompts');
     if(promptsHost){
       promptsHost.replaceChildren();
-      const hasIndexed=Boolean(getScope().map?.files?.some(f=>f.status==='indexed'));
-      const showPrompts=history.length<2 && hasIndexed && !chats.has(id) && !currentDiscussion();
+      const showPrompts=history.length<2 && (general?!generalRequest:hasCourseText()&&!chats.has(id)&&!currentDiscussion());
       promptsHost.hidden=!showPrompts;
       if(showPrompts){
-        for(const key of ['Summarize the key concepts','Explain with a simple example','Give me a quick practice question']){
+        const suggestions=general?['How do I import files?','Where is mixed review?','What file formats are supported?']
+          :['Summarize the key concepts','Explain with a simple example','Give me a quick practice question'];
+        for(const key of suggestions){
           const label=t(key);
           const chip=action(label,()=>{
             nodes['lesson-bot-question'].value=label;
-            if(!nodes['lesson-bot-question'].disabled) void ask(label);
+            if(!nodes['lesson-bot-question'].disabled) void askFromBot(label);
             else nodes['lesson-bot-question'].focus?.();
           });
           chip.className='secondary bot-prompt-chip';
@@ -299,27 +307,37 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     const scope=getScope(), {courseId,map,view,reader}=scope, file=activeFile(), data=cached(courseId);
     const shown=view==='study' && Boolean(courseId);
     const split=Boolean(reader) && Boolean(getSplitView());
-    nodes['lesson-coach'].hidden=!shown||(Boolean(reader)&&!split); nodes['lesson-bot'].hidden=!shown;
+    nodes['lesson-coach'].hidden=!shown||(Boolean(reader)&&!split); nodes['lesson-bot'].hidden=false;
+    if(botView!==view){botView=view;botMode=null;}
+    const general=generalMode(scope), courseText=hasCourseText(scope);
+    const currentComposer=general?'general':courseId;
+    if(composerScope!==null&&composerScope!==currentComposer)nodes['lesson-bot-question'].value='';
+    composerScope=currentComposer;
     nodes['lesson-bot-toggle'].title=t('AI study assistant. Click to ask a question.');
     nodes['lesson-bot-minimize'].title=t('Minimize assistant');
     if(!canFocusFile(file))chatScope='course';
     const discussionTopic=currentDiscussion();
     const page=discussionTopic?.ref.number??(reader?scope.readerPage:null);
-    nodes['lesson-bot-context'].textContent=(scope.courseName||t('Course'))+(chatScope==='material'&&file?' · '+file.fileName+(page?' · '+locationText({kind:discussionTopic?.ref.kind||scope.readerKind||'pdf-page',number:page}):''):'');
-    nodes['lesson-bot-scope'].hidden=!canFocusFile(file);
+    nodes['lesson-bot-context'].textContent=general?t('General and product help'):(scope.courseName||t('Course'))+(chatScope==='material'&&file?' · '+file.fileName+(page?' · '+locationText({kind:discussionTopic?.ref.kind||scope.readerKind||'pdf-page',number:page}):''):'');
+    nodes['lesson-bot-scope'].hidden=general||!canFocusFile(file);
+    nodes['lesson-bot-mode'].hidden=!courseText;
+    nodes['lesson-bot-mode'].textContent=t(general?'Ask about this course':'Switch to general help');
+    nodes['lesson-bot-disclosure'].textContent=t(general?'General chat · question and recent chat sent to ILMU':'Course context · saved on this device');
     nodes['lesson-bot-scope'].textContent=t(chatScope==='material'?'Switch to whole course':'Focus on this material');
     nodes['lesson-ask-material'].hidden=!file;
     nodes['lesson-ask-material'].disabled=!canFocusFile(file)||chats.has(courseId);
     nodes['lesson-ai-access'].hidden=!needsInvite();
-    const canAsk=Boolean(map?.files.some(f=>f.status==='indexed') && !chats.has(courseId));
-    nodes['lesson-bot-question'].disabled=nodes['lesson-chat-question'].disabled=nodes['lesson-chat-submit'].disabled=nodes['lesson-bot-send'].disabled=!canAsk;
-    nodes['lesson-bot-stop'].hidden=!chats.has(courseId);
-    nodes['lesson-bot-status'].textContent=chats.has(courseId)?t('Thinking…'):waiting.has(courseId)?textStatus(waiting.get(courseId)):'';
+    const courseBusy=chats.has(courseId), botBusy=general?Boolean(generalRequest):courseBusy;
+    const reason=general?generalWaiting:waiting.get(courseId);
+    nodes['lesson-chat-question'].disabled=nodes['lesson-chat-submit'].disabled=!courseText||courseBusy;
+    nodes['lesson-bot-question'].disabled=nodes['lesson-bot-send'].disabled=botBusy;
+    nodes['lesson-bot-stop'].hidden=!botBusy;
+    nodes['lesson-bot-status'].textContent=botBusy?t('Thinking…'):reason?textStatus(reason):'';
     const configReasons=new Set(['invite','local_session','disabled','missing_secret','provider_auth']);
-    const lastTurn=courseChat(courseId).at(-1);
+    const lastTurn=(general?generalChat:courseChat(courseId)).at(-1);
     const botSettings=get('lesson-bot-settings');
-    if(botSettings)botSettings.hidden=!(configReasons.has(waiting.get(courseId))||(lastTurn?.status==='error'&&configReasons.has(lastTurn.reason)));
-    nodes['lesson-bot-question'].placeholder=t(discussionTopic?'For example: I tried solving it this way. Where did I go wrong?':chatScope==='material'?'Ask about this material…':'Ask anything about this course…');
+    if(botSettings)botSettings.hidden=!(configReasons.has(reason)||(lastTurn?.status==='error'&&configReasons.has(lastTurn.reason)));
+    nodes['lesson-bot-question'].placeholder=t(general?'Ask about LectureShelf or anything else…':discussionTopic?'For example: I tried solving it this way. Where did I go wrong?':chatScope==='material'?'Ask about this material…':'Ask anything about this course…');
     nodes['lesson-chat-question'].placeholder=t('Ask a follow-up');
     nodes['lesson-topics'].replaceChildren(); nodes['lesson-quiz'].replaceChildren(); nodes['lesson-detail'].replaceChildren();
     const topicTabs=get('lesson-topic-tabs');
@@ -773,11 +791,11 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
         const diagnose=action(t('Discuss my reasoning with AI'),()=>{
           const file=getScope().map.files.find(f=>fileIdentity(f)===fileIdentity(q.ref));
           if(!practiceCurrent(p)||!file||!currentRef(q.ref))return;
-          selected=file;chatScope='material';
+          selected=file;botMode='course';chatScope='material';
           discussion={id:q.id,key:p.key,title:q.prompt,ref:q.ref,explanation:shortPracticeQuote(q.quote,true)};
           nodes['lesson-bot'].open=true;render();nodes['lesson-bot-question'].focus?.();
         });
-        diagnose.disabled=busy;if(!inline)panel.append(diagnose);
+        diagnose.disabled=busy;panel.append(diagnose);
         if(!q.variantOf){
           if(p.record.questions.some(question=>question.variantOf===q.id)){
             const added=node('p',t('A similar question was added to the end.'));added.setAttribute('role','status');panel.append(added);
@@ -1057,6 +1075,43 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     }
     return started[0];
   }
+  async function askFromBot(question) {
+    const help=productHelp(question,answerLanguage(question,language()));
+    if (!generalMode()&&!help&&!isProductQuestion(question)) return ask(question);
+    if(generalRequest)return;
+    botMode='general';
+    if(!help&&needsInvite()){generalWaiting='invite';render();return;}
+    generalWaiting=null;
+    const previous=generalChat;
+    const turn={id:crypto.randomUUID(),question,status:'pending'};
+    nodes['lesson-bot-question'].value='';
+    if(help){
+      generalChat=[...previous,{...turn,...help,localHelp:true,status:'complete'}].slice(-20);
+      render();
+      nodes['lesson-bot-question'].focus?.();
+      return;
+    }
+    const controller=new AbortController();
+    generalRequest=controller;
+    generalChat=[...previous,turn].slice(-20);
+    render();
+    let completed;
+    const preference=language(), deadline=AbortSignal.timeout(55000), signal=AbortSignal.any([controller.signal,deadline]);
+    try {
+      let result=await sendCourseAI(generalAssistantDraft(question,preference,previous),invite(),{signal});
+      if(!signal.aborted&&['invalid_response','response_language','response_truncated'].includes(result.reason)){
+        result=await sendCourseAI(generalAssistantDraft(question,preference,previous.slice(-1)),invite(),{signal});
+      }
+      completed=result.status==='ready'?{...turn,status:'complete',answer:result.answer}:{...turn,status:'error',reason:result.reason||'disabled'};
+    }catch{
+      completed={...turn,status:'error',reason:deadline.aborted?'timeout':'network'};
+    }
+    if(generalRequest!==controller)return;
+    generalRequest=null;
+    generalChat=[...previous,controller.signal.aborted?{...turn,status:'interrupted'}:completed].slice(-20);
+    render();
+    if(generalMode())nodes['lesson-bot-question'].focus?.();
+  }
   async function ask(question) {
     const scope=getScope(),id=scope.courseId,map=scope.map,file=activeFile(),scopeFile=chatScope==='material'&&canFocusFile(file);
     const discussionTopic=currentDiscussion();
@@ -1135,13 +1190,20 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
   nodes['lesson-knowledge'].addEventListener('click',()=>{onKnowledge();render();});
   nodes['lesson-bot-minimize'].addEventListener('click',()=>{nodes['lesson-bot'].open=false;nodes['lesson-bot-toggle'].focus?.();});
   nodes['lesson-bot-expand'].addEventListener('click',()=>{const expanded=nodes['lesson-bot'].dataset.expanded!=='true';nodes['lesson-bot'].dataset.expanded=String(expanded);nodes['lesson-bot-expand'].setAttribute('aria-pressed',String(expanded));});
-  nodes['lesson-bot-stop'].addEventListener('click',()=>chats.get(getScope().courseId)?.abort());
+  nodes['lesson-bot-mode'].addEventListener('click',()=>{
+    botMode=generalMode()?'course':'general';discussion=null;chatScope='course';
+    render();nodes['lesson-bot-question'].focus?.();
+  });
+  nodes['lesson-bot-stop'].addEventListener('click',()=> (generalMode()?generalRequest:chats.get(getScope().courseId))?.abort());
   nodes['lesson-ai-invite'].addEventListener('change',()=>{invite();waiting.delete(getScope().courseId);schedule();});
   for(const [form,input] of [['lesson-bot-form','lesson-bot-question'],['lesson-chat-form','lesson-chat-question']]){
-    nodes[form].addEventListener('submit',event=>{event.preventDefault();const question=clip(nodes[input].value,1200);if(question)return ask(question);});
+    nodes[form].addEventListener('submit',event=>{event.preventDefault();const question=clip(nodes[input].value,1200);if(question)return form==='lesson-bot-form'?askFromBot(question):ask(question);});
     nodes[input].addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!nodes[input].disabled)nodes[form].requestSubmit?.();}});
   }
-  return {resumeLearning,select:newSelection,reader(file){newSelection(file,false,true);},reset(){practice=null;discussion=null;selected=null;activeTopic=null;chatScope='course';nodes['lesson-bot'].open=false;render();},render,renderOutline,renderProgress,buildStudySheet,discardCourse,discardMaterial,
+  return {clearGeneralChat(){
+    generalRequest?.abort();generalRequest=null;generalChat=[];generalWaiting=null;
+    nodes['lesson-bot-question'].value='';nodes['lesson-bot'].open=false;render();
+  },resumeLearning,select:newSelection,reader(file){newSelection(file,false,true);},reset(){practice=null;discussion=null;selected=null;activeTopic=null;chatScope='course';nodes['lesson-bot'].open=false;render();},render,renderOutline,renderProgress,buildStudySheet,discardCourse,discardMaterial,
     async reloadSavedCourse(id){if(loading.has(id))await loading.get(id);courses.delete(id);await hydrate(id);},
     clearWaiting(id){if(id){waiting.delete(id);consecutiveFailures.delete(id);for(const key of failures.keys())if(key.startsWith(`${id}:`))failures.delete(key);notify(id);schedule();}},
     permit,revoke,schedule,topicsFor:file=>visibleTopics(read(file)),conceptsFor:file=>materialConcepts(file,'files'),selectTopic(file,topic){newSelection(file,false);showTopic(topic);},

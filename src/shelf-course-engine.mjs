@@ -1,7 +1,7 @@
 import { parseOrganizationRequest } from './shelf-organization-contract.mjs';
 import { prepareOrganization, COURSE_AI_BODY_BYTES } from './shelf-organization-wire.mjs';
 import { openOrganizationRequest } from './shelf-course-analysis.mjs';
-import { ANALYSIS_MAX_SOURCES, LESSON_PRACTICE_MAX_SOURCES, isAdministrativeTopic, isSourceBoundAssessment, matchVerbatimSpan, parseLessonResult, shortPracticeQuote } from './shelf-lesson-contract.mjs';
+import { GENERAL_ASSISTANT, GENERAL_ASSISTANT_SCOPE, GENERAL_ASSISTANT_REVISION, ANALYSIS_MAX_SOURCES, LESSON_PRACTICE_MAX_SOURCES, isAdministrativeTopic, isSourceBoundAssessment, matchVerbatimSpan, parseLessonResult, shortPracticeQuote } from './shelf-lesson-contract.mjs';
 import { classNumber } from './shelf-lesson-client.mjs';
 
 export const fileIdentity = file => JSON.stringify([file.fileName, file.hash]);
@@ -66,7 +66,7 @@ export function answerLanguage(question, preference = 'en') {
     const english = words.filter(w => /^(?:what|why|how|please|could|would|does|is|are|the|and|explain|give|show|can|me|this|which|of|to)$/iu.test(w)).length;
     if (malay && english && malay >= 2 && english >= 2) return preference;
     if (malay >= 2 || malay && !english && words.length <= 4) return 'ms';
-    if (english || words.length >= 3) return 'en';
+    if (english || words.length >= 3 || /^(?:hi|hello|thanks|thank you|good morning|good evening)[.!?\s]*$/iu.test(plain)) return 'en';
   }
   return preference;
 }
@@ -166,6 +166,20 @@ export function retrieval(map, question, history = [], topic = null, file = null
   }
   const focused = topic?.ref && inScope(topic.ref) ? `${topic.title}: ${topic.explanation}` : '';
   return { chunks: result, knowledge: clip([focused,...rankedKnowledge.filter(k => k.rank > 0).slice(0,5).map(k => `${k.title}: ${k.explanation}`)].filter(Boolean).join('\n'), 1600) };
+}
+
+export function generalAssistantDraft(question, preference, history=[]) {
+  const language=answerLanguage(question,preference);
+  const courseId=GENERAL_ASSISTANT_SCOPE, materialRevision=GENERAL_ASSISTANT_REVISION;
+  const turns=history.filter(turn=>turn.status==='complete').slice(-4).map(turn=>({
+    question:clip(turn.question,300),answer:clip(turn.answer,500),
+  }));
+  const input=parseOrganizationRequest({
+    schema:1,requestId:crypto.randomUUID(),issuedAt:Date.now(),courseId,materialRevision,language,sources:[],
+    consent:{accepted:true,courseId,materialRevision,sourceIds:[]},
+    study:{operation:GENERAL_ASSISTANT,question:clip(question,1200),...(turns.length&&{history:turns})},
+  });
+  return input?{input,references:new Map()}:null;
 }
 
 export function assistantDraft({ map, courseName, language, question, history = [], topic, file, knowledge, fullPassages, scopeFile = false, page = null, assessment, compact = false }) {

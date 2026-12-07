@@ -1638,3 +1638,68 @@ test('outline waits for extraction and unrelated material changes invalidate sco
   const example = await previewTutor(backend, courseId, 'worked_example', '', { selection });
   assert.deepEqual(example.sources.map(({ excerpt }) => excerpt), preview.sources.map(({ excerpt }) => excerpt));
 });
+
+
+test('general assistant reuses approved Flash and quota handling without allowing course data',async t=>{
+  const {generalAssistantDraft}=await import('../src/shelf-course-engine.mjs');
+  const {enableOrganization,env,organizationCalls,reviewAndSend,send}=harness(t,{
+    organizationTransport:(url,request)=>organizationCompletion(url,request,(_wire,_result,message)=>{
+      const {language}=JSON.parse(JSON.parse(request.body).messages[1].content);
+      message.content=JSON.stringify({answer:language==='zh'?'简短的中文回答。':language==='ms'?'Ini ialah jawapan ringkas untuk anda.':'This is a short answer for you.'});
+    }),
+  });
+  enableOrganization();
+  const cases=[
+    ['怎样管理课程资料？','en','zh'],
+    ['What is retrieval practice?','zh','en'],
+    ['Bagaimana saya mencari bahan kursus?','en','ms'],
+    ['Hello','zh','en'],
+  ];
+  for (const [question,preference,language] of cases){
+    const {input}=generalAssistantDraft(question,preference);
+    assert.equal(input.language,language);
+    const response=await reviewAndSend(input);
+    assert.equal(response.status,200);
+    assert.deepEqual((await response.json()).evidence,[]);
+    const {request}=organizationCalls.at(-1);
+    const wire=JSON.parse(request.messages[1].content);
+    assert.equal(request.model,ILMU_MODEL);
+    assert.deepEqual(wire.sources,[]);
+    assert.equal(wire.study.question,question);
+    assert.match(request.messages[0].content,/cannot browse/);
+  }
+  const {input}=generalAssistantDraft('What is photosynthesis?','en');
+  const sources=organizationPayload().sources;
+  const withSource={...input,sources,consent:{...input.consent,sourceIds:sources.map(source=>source.id)}};
+  assert.equal((await send(withSource,{path:ORGANIZATION_CONSENT_API})).status,400);
+  assert.equal((await send({...input,study:{...input.study,knowledge:'private course text'}},{path:ORGANIZATION_CONSENT_API})).status,400);
+  assert.equal((await send(input,{path:ORGANIZATION_API})).status,403);
+  env.COURSE_AI_TOTAL_TOKEN_LIMIT='1';
+  const quota=await reviewAndSend(input);
+  assert.equal(quota.status,429);
+  assert.equal((await quota.json()).reason,'emergency_budget');
+  assert.equal(organizationCalls.length,cases.length);
+});
+
+
+test('general assistant refuses fabricated citations and retries can request the typed language',async t=>{
+  const {generalAssistantDraft}=await import('../src/shelf-course-engine.mjs');
+  let attempt=0;
+  const {enableOrganization,reviewAndSend}=harness(t,{
+    organizationTransport:(url,request)=>organizationCompletion(url,request,(_wire,_result,message)=>{
+      attempt++;
+      message.content=JSON.stringify(attempt===1?
+        {answer:'这是中文回答。',sourceIds:['s1']}:
+        attempt===2?{answer:'This is an English answer about using the application.'}:{answer:'这是符合语言要求的中文答案。'});
+    }),
+  });
+  enableOrganization();
+  for(const reason of ['invalid_response','response_language']){
+    const response=await reviewAndSend(generalAssistantDraft('怎么使用这个软件？','en').input);
+    assert.equal(response.status,503);
+    assert.equal((await response.json()).reason,reason);
+  }
+  const response=await reviewAndSend(generalAssistantDraft('怎么使用这个软件？','en').input);
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).answer,'这是符合语言要求的中文答案。');
+});

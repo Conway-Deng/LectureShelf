@@ -1,5 +1,5 @@
 import { MAX_EXCERPT, MAX_SOURCES, TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
-import { ANALYSIS_MAX_SOURCES, LESSON_PRACTICE_MAX_SOURCES, isCourseAI, parseLessonIntent } from './shelf-lesson-contract.mjs';
+import { ANALYSIS_MAX_SOURCES, GENERAL_ASSISTANT, GENERAL_ASSISTANT_SCOPE, GENERAL_ASSISTANT_REVISION, LESSON_PRACTICE_MAX_SOURCES, isCourseAI, parseLessonIntent } from './shelf-lesson-contract.mjs';
 
 export const ORGANIZATION_API = '/api/course-organization';
 export const ORGANIZATION_READINESS_API = ORGANIZATION_API + '/readiness';
@@ -55,13 +55,16 @@ export function hasOrganizationConsent(value) {
 export function parseOrganizationRequest(value) {
   const withStudy = value && Object.hasOwn(value, 'study');
   const study = withStudy ? parseLessonIntent(value.study) : null;
+  const general = study?.operation === GENERAL_ASSISTANT;
   const sourceLimit = study?.operation === 'analyze' ? ANALYSIS_MAX_SOURCES : study?.assessment === 'lesson-practice' ? LESSON_PRACTICE_MAX_SOURCES : MAX_SOURCES;
   if (!fields(value, [...binding, 'issuedAt', 'sources', 'consent', ...(withStudy ? ['study'] : [])])
       || (withStudy && !study) || value.schema !== 1
       || !matches(value.requestId, uuid) || !Number.isSafeInteger(value.issuedAt)
       || !matches(value.courseId, /^[a-zA-Z0-9_-]{1,80}$/u) || !matches(value.materialRevision, hash)
       || !TUTOR_LANGUAGES.includes(value.language) || !Array.isArray(value.sources)
-      || !value.sources.length || value.sources.length > sourceLimit || !hasOrganizationConsent(value)) return null;
+      || (general ? value.sources.length!==0 || value.courseId!==GENERAL_ASSISTANT_SCOPE || value.materialRevision!==GENERAL_ASSISTANT_REVISION
+        : !value.sources.length || value.sources.length > sourceLimit)
+      || !hasOrganizationConsent(value)) return null;
 
   const sources = [];
   for (const source of value.sources) {

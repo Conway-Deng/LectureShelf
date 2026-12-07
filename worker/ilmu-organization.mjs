@@ -1,5 +1,5 @@
 import { parseOrganizationResult, resolveDeclaredTitle } from '../src/shelf-organization-contract.mjs';
-import { assessmentProviderResult, assistantLanguageMatches, compactAnalysisResult, isCourseAI, lessonProviderResult } from '../src/shelf-lesson-contract.mjs';
+import { assessmentProviderResult, assistantLanguageMatches, compactAnalysisResult, GENERAL_ASSISTANT, isCourseAI, lessonProviderResult } from '../src/shelf-lesson-contract.mjs';
 import { readBoundedJson } from './bounded-json.mjs';
 import { ILMU_URL } from './ilmu-mock.mjs';
 
@@ -58,7 +58,7 @@ export async function runOrganization(prepared, input, key, transport = (url, in
         const studied = input.study.assessment ? assessmentProviderResult(content,input) : compactAnalysisResult(content, input) || lessonProviderResult(content, input);
         if (!studied) return {reason:'invalid_response'};
         const tokens=measuredTokens(wire.usage,prepared.inputTokens,prepared.outputTokens??MAX_OUTPUT_TOKENS);
-        if (input.study.operation==='assistant' && !input.study.assessment && !assistantLanguageMatches(studied.answer,input.language)) return {reason:'response_language',tokens};
+        if ((input.study.operation==='assistant'||input.study.operation===GENERAL_ASSISTANT) && !input.study.assessment && !assistantLanguageMatches(studied.answer,input.language)) return {reason:'response_language',tokens};
         return {result:studied,tokens};
       }
       if (typeof content?.suggestedTitle === 'string') {

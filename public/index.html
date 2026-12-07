@@ -380,6 +380,7 @@
           <h2 data-copy>Study assistant</h2>
           <div class="assistant-actions"><button id="lesson-bot-expand" type="button" class="secondary" aria-pressed="false" title="Expand assistant" aria-label="Expand assistant">⤢</button><button id="lesson-bot-minimize" type="button" class="secondary" title="Minimize assistant">−<span class="visually-hidden" data-copy>Minimize assistant</span></button></div>
         </div>
+        <button id="lesson-bot-mode" type="button" class="secondary assistant-scope" hidden></button>
         <p class="lesson-bot-context" id="lesson-bot-context" aria-live="polite"></p>
         <button id="lesson-bot-scope" type="button" class="secondary assistant-scope" hidden data-copy>Switch to whole course</button>
         <label id="lesson-ai-access" hidden><span data-copy>Preview access code</span><input id="lesson-ai-invite" type="password" maxlength="128" autocomplete="off"></label>
@@ -389,7 +390,7 @@
         <div id="lesson-bot-prompts" class="bot-prompts"></div>
         <form id="lesson-bot-form" class="search-form">
           <label><span class="visually-hidden" data-copy>Your question</span><textarea id="lesson-bot-question" rows="3" maxlength="1200" required></textarea></label>
-          <div class="assistant-compose-actions"><span class="hint" data-copy>Course context · saved on this device</span><button id="lesson-bot-stop" type="button" class="secondary" hidden data-copy>Stop</button><button id="lesson-bot-send" type="submit" data-copy>Send</button></div>
+          <div class="assistant-compose-actions"><span id="lesson-bot-disclosure" class="hint"></span><button id="lesson-bot-stop" type="button" class="secondary" hidden data-copy>Stop</button><button id="lesson-bot-send" type="submit" data-copy>Send</button></div>
         </form>
       </details>
 

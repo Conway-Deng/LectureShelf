@@ -41,10 +41,20 @@ function isAdministrativeQuestion(text) {
   return /\b(?:syllabus|bibliograph(?:y|ic)|reading list|office hours|submission deadline|grading policy|recommended (?:text)?books?|assigned reading|software (?:version|installation))\b|参考文献|参考书目|参考书(?:是|籍|名)|推荐(?:读物|书籍|教材|阅读)|(?:哪个|哪本|哪一本)(?:参考)?(?:书籍|书|教材)|(?:提交|作业)截止|课程大纲|安装(?:什么|哪个|哪种|哪个版本)|\b(?:bibliografi|senarai bacaan|bacaan wajib|buku (?:teks )?(?:rujukan|disyorkan)|tarikh akhir|waktu pejabat)\b/iu.test(text);
 }
 export const ANALYSIS_BODY_BYTES = 128 * 1024;
-export const isCourseAI = value => ['analyze', 'assistant'].includes(value?.operation);
-export const isAsk = value => ['ask', 'assistant'].includes(value?.operation);
+export const GENERAL_ASSISTANT = 'assistant-general';
+export const GENERAL_ASSISTANT_SCOPE = 'lectureshelf-general';
+export const GENERAL_ASSISTANT_REVISION = '0'.repeat(64);
+export const isCourseAI = value => ['analyze', 'assistant', GENERAL_ASSISTANT].includes(value?.operation);
+export const isAsk = value => ['ask', 'assistant', GENERAL_ASSISTANT].includes(value?.operation);
 
 export function parseLessonIntent(value) {
+  if (value?.operation === GENERAL_ASSISTANT) {
+    const hasHistory=Object.hasOwn(value,'history');
+    if (!only(value,['operation','question',...(hasHistory?['history']:[])]) || !validText(value.question,1200)) return null;
+    if (hasHistory && (!Array.isArray(value.history) || value.history.length>4 || !value.history.every(turn=>
+      only(turn,['question','answer']) && validText(turn.question,300) && validText(turn.answer,500)))) return null;
+    return value;
+  }
   if (isCourseAI(value)) {
     const hasHistory = Object.hasOwn(value, 'history'), hasKnowledge = Object.hasOwn(value, 'knowledge'), localized = Object.hasOwn(value, 'localized'), assessment = Object.hasOwn(value, 'assessment');
     if (!only(value, ['operation', 'material', 'topic', 'question', ...(hasHistory ? ['history'] : []), ...(hasKnowledge ? ['knowledge'] : []), ...(localized ? ['localized'] : []), ...(assessment ? ['assessment'] : [])])
@@ -85,7 +95,7 @@ export function parseLessonResult(value, input) {
     && excerpts.get(citation.sourceId)?.includes(citation.quote);
   if (!Array.isArray(value.topics) || !Array.isArray(value.quiz) || !Array.isArray(value.evidence)) return null;
   if (isAsk(input.study)) {
-    return value.title === '' && !value.topics.length && !value.quiz.length && validText(value.answer, input.study.operation === 'assistant' ? 5000 : 1000)
+    return value.title === '' && !value.topics.length && !value.quiz.length && validText(value.answer, isCourseAI(input.study) ? 5000 : 1000)
       && value.evidence.length <= (isCourseAI(input.study) ? 4 : 3) && value.evidence.every(cited) ? value : null;
   }
   if (!validText(value.title, 110) || value.answer !== '' || value.evidence.length > 4 || !value.evidence.every(cited)
@@ -207,6 +217,11 @@ function assistantSourceQuote(excerpt, question, answer) {
 
 export function lessonProviderResult(value, input) {
   if (!value || Array.isArray(value) || typeof value !== 'object') return null;
+  if (input.study.operation===GENERAL_ASSISTANT) {
+    if (!only(value,['answer']) || typeof value.answer!=='string') return null;
+    const {schema,requestId,courseId,materialRevision,language}=input;
+    return parseLessonResult({schema,requestId,courseId,materialRevision,language,title:'',topics:[],quiz:[],answer:value.answer.trim(),evidence:[]},input);
+  }
   const { study: echoedIntent, lessons: redundantList, ...content } = value;
   if (echoedIntent !== undefined && (!parseLessonIntent(echoedIntent)
       || Object.keys(input.study).some(key => JSON.stringify(input.study[key]) !== JSON.stringify(echoedIntent[key])))) return null;
