@@ -201,7 +201,7 @@ export function practiceFollowupDraft({map,courseName,language,question,fullPass
   }});
 }
 
-export function lessonPracticeDraft({map, courseName, language, question, topics, fullPassages, materialKinds = new Map(), fallback = false}) {
+export function lessonPracticeDraft({map, courseName, language, question, topics, fullPassages, materialKinds = new Map(), fallback = false, courseSample = null}) {
   const active = new Set(map.files.filter(file=>file.status==='indexed').map(fileIdentity));
   const pages = new Map(fullPassages.filter(({ref})=>ref?.courseId===map.courseId && active.has(fileIdentity(ref)))
     .map(page=>[practiceLocation(page.ref),page]));
@@ -223,13 +223,21 @@ export function lessonPracticeDraft({map, courseName, language, question, topics
   // Alternate between Lecture/Lab/Exercise files; sample across each file
   // instead of only taking the earliest slides of a long lecture.
   const limit = fallback ? 6 : LESSON_PRACTICE_MAX_SOURCES;
-  const groups = [...byFile.values()];
+  let groups = [...byFile.values()];
   const chunks = [];
   if (!groups.length) return null;
+  if (courseSample !== null && groups.length > limit) {
+    // Spread a bounded request throughout the course and rotate materials on new sets.
+    const allGroups = groups;
+    const start = courseSample % allGroups.length;
+    groups = Array.from({length:limit},(_,index)=>allGroups[(start+Math.floor(index*allGroups.length/limit))%allGroups.length]);
+  }
   const fairShare = Math.max(1,Math.floor(limit/groups.length));
   const samples = groups.map(group=>{
     const count = Math.min(group.length,fairShare);
-    const offsets = new Set(Array.from({length:count},(_,index)=>count===1?0:Math.round(index*(group.length-1)/(count-1))));
+    const start = (courseSample ?? 0) % group.length;
+    const offsets = new Set(Array.from({length:count},(_,index)=>
+      (start+(count===1?0:Math.round(index*(group.length-1)/(count-1))))%group.length));
     return [...group.filter((_,index)=>offsets.has(index)),...group.filter((_,index)=>!offsets.has(index))];
   });
   for (let offset=0; chunks.length<limit && samples.some(items=>offset<items.length); offset++) {

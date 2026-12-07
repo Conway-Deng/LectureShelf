@@ -921,7 +921,11 @@ Object.assign(copy, {
     "LOGIC101 · 形式逻辑导论"
   ],
   "Review": ["Ulang kaji", "复习"],
-  "Practice recent topics": ["Latihan topik terkini", "近期知识综合练习"],
+  "Recent mixed review": ["Ulang kaji gabungan terkini", "近期综合复习"],
+  "Start mixed review": ["Mula ulang kaji gabungan", "开始综合复习"],
+  "Continue mixed review": ["Sambung ulang kaji gabungan", "继续综合复习"],
+  "Each set samples core topics from this course.": ["Setiap set merangkumi beberapa topik teras kursus ini.", "每组题从本课程的核心知识点中选题。"],
+  "Switch languages to review {count} additional saved questions.": ["Tukar bahasa untuk mengulang kaji {count} lagi soalan tersimpan.", "切换语言可复习另外 {count} 道已保存的题。"],
   "Reset example progress": ["Tetapkan semula kemajuan contoh", "恢复演示进度"],
   "Restore the example study history for this course?": ["Pulihkan sejarah pembelajaran contoh kursus ini?", "恢复本课程的演示学习进度和答题记录？"],
   "{count} questions due": ["{count} soalan untuk diulang kaji", "{count} 道题待复习"],

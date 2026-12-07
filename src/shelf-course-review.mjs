@@ -1,4 +1,6 @@
 import { createCourseStore } from './shelf-course-store.mjs';
+import { localizedDemoQuestion } from './shelf-demo-progress.mjs';
+import { practiceLanguageMatches } from './shelf-lesson-contract.mjs';
 import { gradeObjective, isUnansweredPractice } from './shelf-practice.mjs';
 
 const PRACTICE_RECORD = 'practice-v10';
@@ -87,14 +89,28 @@ export function createCourseReview({ storage = createCourseStore(), clock = Date
     return { rows, cards: recordCards(map, rows, at) };
   }
   return {
-    async queue(map, { limit = 3 } = {}) {
+    async queue(map, { limit = 3, language } = {}) {
       if (!map?.courseId || !Array.isArray(map.files)) return { cards: [], dueCount: 0, nextDueAt: null };
       const now = clock();
       const { cards } = await snapshot(map,now);
       const ordered = [...cards.values()].map(scheduledCard).filter(Boolean)
         .sort((left,right) => left.dueAt - right.dueAt || left.id.localeCompare(right.id));
-      const due = ordered.filter(card => card.dueAt <= now);
-      return { cards: due.slice(0,limit), dueCount: due.length, nextDueAt: ordered[due.length]?.dueAt ?? null };
+      const localized = language ? ordered.flatMap(card=>{
+        const demo = card.id === JSON.stringify([`demo-${map.courseId}`,card.question.id]);
+        if (demo) {
+          const question=localizedDemoQuestion(card.question,language);
+          return question?[{...card,question,alternative:null}]:[];
+        }
+        let savedLanguage;
+        try { const key=JSON.parse(card.practiceKey); if(Array.isArray(key))savedLanguage=key.at(-1); } catch {}
+        const matches = item=>item && practiceLanguageMatches(item,language);
+        if ((savedLanguage && savedLanguage!==language)||(!matches(card.question)&&!matches(card.alternative))) return [];
+        return [{...card,question:matches(card.question)?card.question:card.alternative,alternative:matches(card.alternative)?card.alternative:null}];
+      }) : ordered;
+      const due = localized.filter(card => card.dueAt <= now);
+      const otherLanguageDue = ordered.filter(card=>card.dueAt<=now).length-due.length;
+      return { cards: due.slice(0,limit), dueCount: due.length, nextDueAt: localized[due.length]?.dueAt ?? null,
+        ...(language&&{otherLanguageDue}) };
     },
 
     async submit(map, { cardId, questionId, attemptId, input, grade }) {

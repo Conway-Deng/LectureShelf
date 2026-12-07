@@ -105,3 +105,27 @@ test('public connection check only reads Worker readiness, with a separate local
   const noAccess = await probeCourseAIConnection({local:false,fetcher:async()=>Response.json({reason:'invite'},{status:403})});
   assert.deepEqual(noAccess,{status:'disabled',reason:'invite'});
 });
+
+
+test('review localizes existing Example cards and keeps other-language practice available in its saved language',async()=>{
+  const missed={1:{status:'incorrect',createdAt:start}};
+  const demo=practiceRecord([{...question,prompt:'Does dropping constant coefficients change the Big-O class?',answer:false}],missed,{id:'demo-cs101'});
+  const english=practiceRecord([{...question,explanation:'This does not change the growth class.'}],missed);
+  english.id=JSON.stringify([1,'revision',1,[],'en']);
+  const chinese=practiceRecord([{...question,prompt:'大 O 会忽略常数倍吗？',explanation:'常数倍不会改变渐近增长阶。'}],missed,{id:'zh-run'});
+  chinese.id=JSON.stringify([1,'revision',1,[],'zh']);
+  const {review}=fixture([demo,english,chinese]);
+  const zh=await review.queue(map,{language:'zh'});
+  assert.equal(zh.dueCount,2);
+  assert.equal(zh.otherLanguageDue,1);
+  assert.ok(zh.cards.every(card=>/\p{Script=Han}/u.test(card.question.prompt)));
+  const translated=zh.cards.find(card=>card.id.includes('demo-cs101'));
+  assert.equal(translated.question.quote,question.quote);
+  assert.equal(translated.question.answer,false);
+  assert.deepEqual(await review.submit(map,{cardId:translated.id,questionId:'1',attemptId:'demo-attempt',input:false}),{status:'correct'});
+  const ms=await review.queue(map,{language:'ms'});
+  assert.equal(ms.nextDueAt,start+DAY);
+  const en=await review.queue(map,{language:'en'});
+  assert.equal(en.dueCount,1);
+  assert.equal(en.cards[0].question.prompt,question.prompt);
+});

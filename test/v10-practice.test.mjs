@@ -399,8 +399,13 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  const chat={type:'chat',id:'default',value:[]};
  const records=[{type:'permission',id:'full-text-v6',value:'auto'},{type:'file-v8',id:fileIdentity(file),value:{...blankAnalysis(),next:1,total:1,topics:[{title:'Implication',explanation:q.explanation,ref:page,quote:q.quote}]}},chat,{type:'practice-v10',id:key,value:{id:'practice',questions:[q,{...q,id:'2',prompt:'Give an assignment that falsifies the implication.'}],answers:{1:{input:'The antecedent is true.',status:'pending'}},index:0}}];
  const saved=records.at(-1);
- const storage={load:async()=>records,put:async(_course,type,id,value)=>{const row=records.find(row=>row.type===type&&row.id===id);assert.ok(row);row.value=structuredClone(value);}};
- let calls=0,variantCalls=0,chatCalls=0;
+ const later={...file,fileName:'Lecture 02.pdf',hash:'b'.repeat(64)};
+ const laterPage={...page,fileName:later.fileName,hash:later.hash};
+ const laterText='A universal quantifier applies to every member of the domain.';
+ records.push({type:'file-v8',id:fileIdentity(later),value:{...blankAnalysis(),next:1,total:1,topics:[{title:'Quantifiers',explanation:laterText,ref:laterPage,quote:laterText}]}});
+ scope.map.files.push(later);
+ const storage={load:async()=>records,put:async(_course,type,id,value)=>{const row=records.find(row=>row.type===type&&row.id===id);if(row)row.value=structuredClone(value);else records.push({type,id,value:structuredClone(value)});}};
+ let calls=0,variantCalls=0,chatCalls=0,mixedCalls=0;
  globalThis.fetch=async(url,options)=>{
   if(url==='/api/local-study-session')return new Response(null,{status:204});
   if(url.endsWith('/readiness'))return Response.json({status:'ready'});
@@ -414,6 +419,16 @@ test('saved practice recovers after two malformed score replies and keeps Next q
    const {lessonProviderResult}=await import('../src/shelf-lesson-contract.mjs');
    return Response.json(lessonProviderResult({answer:'请先区分前件和后件。',sourceIds:['s1']},input));
   }
+  if(input.study.assessment==='lesson-practice'){
+   mixedCalls++;
+   assert.equal(input.language,'zh');
+   assert.deepEqual(input.sources.map(source=>source.versionHash),[file.hash,later.hash]);
+   const result=[
+    {kind:'true_false',prompt:'Does quantification cover a domain?',explanation:'It applies across the entire domain.',answer:true,sourceId:'s2'},
+    {kind:'true_false',prompt:'全称量词是否适用于域中的每个成员？',explanation:'全称量词要求域中每个成员都满足这个条件。',answer:true,sourceId:'s2'},
+   ];
+   return Response.json(assessmentProviderResult({result},input));
+  }
   if(input.study.assessment==='variant'){
    const duplicate='Give an assignment that falsifies the implication.';
    const prompt=++variantCalls===1?duplicate:'Does a false antecedent ever make implication false?';
@@ -423,7 +438,7 @@ test('saved practice recovers after two malformed score replies and keeps Next q
   if(++calls<=2)return Response.json({reason:'invalid_response'},{status:503});
   return Response.json(assessmentProviderResult({result:{status:'partial',feedback:'Include a false consequent.',sourceId:'s1'}},input));
  };
- const workspace=createLessonWorkspace({getScope:()=>scope,storage,loadPages:async()=>({pages:[{ref:page,text:q.quote}]}),openSource:()=>{},openOriginal:()=>{},onProgress:()=>{},onSelection:()=>{},onFileTopics:()=>{},t:x=>x,locationText:r=>String(r.number)});
+ const workspace=createLessonWorkspace({getScope:()=>scope,storage,loadPages:async f=>({pages:[f.hash===later.hash?{ref:laterPage,text:laterText}:{ref:page,text:q.quote}]}),openSource:()=>{},openOriginal:()=>{},onProgress:()=>{},onSelection:()=>{},onFileTopics:()=>{},t:x=>x,locationText:r=>String(r.number)});
  await workspace.permit(file.courseId,true);
  workspace.renderOutline();
  find('lesson-outline','Lesson practice').click();
@@ -463,4 +478,19 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  assert.ok(find('lesson-detail','A similar question was added to the end.'));
  await find('lesson-detail','Next question').click();
  assert.equal(saved.value.index,2);
+
+ scope.language='zh';
+ scope.view='progress';
+ workspace.renderProgress();
+ await find('lesson-progress','Start mixed review').click();
+ assert.equal(scope.view,'progress');
+ assert.equal(mixedCalls,1);
+ assert.ok(find('lesson-progress','全称量词是否适用于域中的每个成员？'));
+ assert.equal(find('lesson-progress','Does quantification cover a domain?'),undefined);
+ assert.equal(find('lesson-detail','Check answer'),undefined);
+ find('lesson-progress','True').click();
+ await find('lesson-progress','Check answer').click();
+ await find('lesson-progress','Next question').click();
+ assert.ok(find('lesson-progress','Practice complete'));
+ assert.equal(find('lesson-progress','Continue to next lesson'),undefined);
 });

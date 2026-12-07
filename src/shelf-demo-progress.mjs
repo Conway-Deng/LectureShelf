@@ -22,6 +22,50 @@ const CHECKS = new Map([
   ['Modus ponens',['From P and P implies Q, can we conclude Q?',true]],
 ]);
 
+const CHECK_TRANSLATIONS = new Map([
+  ['Dominant growth and Big-O',[
+    ['去掉常数系数会改变大 O 的增长阶吗？','大 O 描述渐近增长速度，常数系数不会改变增长阶。'],
+    ['Adakah membuang pekali malar mengubah kelas Big-O?','Big-O menerangkan kadar pertumbuhan asimptotik. Pekali malar tidak mengubah kelasnya.'],
+  ]],
+  ['Hash-table lookup',[
+    ['哈希表查找总能在常数时间内完成吗？','在分布良好的情况下，哈希查找的期望时间通常是常数。冲突可能使最坏情况更慢。'],
+    ['Adakah carian jadual hash sentiasa selesai dalam masa malar?','Dengan taburan hash yang baik, jangkaan masa carian biasanya malar. Perlanggaran boleh menjadikan kes terburuk lebih perlahan.'],
+  ]],
+  ['Check the complement before insertion',[
+    ['先插入当前元素，再查找补数，有可能把该元素与自身配对吗？','如果目标值恰好是当前元素的两倍，先插入就可能误用同一个索引。'],
+    ['Bolehkah memasukkan unsur sebelum mencari pelengkap menyebabkan unsur itu dipadankan dengan dirinya sendiri?','Jika sasaran ialah dua kali nilai unsur semasa, memasukkannya dahulu boleh menyebabkan indeks yang sama digunakan dua kali.'],
+  ]],
+  ['Hash-map time complexity',[
+    ['单趟哈希表解法解决两数之和时，平均运行时间是线性的吗？','遍历一次数组，每次做期望常数时间的查找和插入，因此平均时间复杂度是 O(n)。'],
+    ['Adakah masa purata algoritma Two-Sum satu laluan dengan peta hash linear?','Algoritma mengimbas tatasusunan sekali dan setiap carian serta sisipan mengambil jangkaan masa malar. Masa puratanya ialah O(n).'],
+  ]],
+  ['Conjunction and disjunction',[
+    ['两个命题都为真时，包容性析取（或）也为真吗？','包容性析取只要求至少一个命题为真，所以两个命题都为真时它也为真。'],
+    ['Jika kedua-dua proposisi benar, adakah OR inklusif juga benar?','OR inklusif benar apabila sekurang-kurangnya satu proposisi benar, termasuk apabila kedua-duanya benar.'],
+  ]],
+  ['Conditionals and contrapositives',[
+    ['前件为假时，实质蕴含可能为假吗？','实质蕴含只有在前件为真、后件为假时才为假。'],
+    ['Bolehkah implikasi material bernilai palsu apabila antesedennya palsu?','Implikasi material hanya palsu apabila antesedennya benar dan konsekuennya palsu.'],
+  ]],
+  ['Counterexamples and validity',[
+    ['真值表中一行有假前提，就足以证明论证无效吗？','反例必须让所有前提为真，同时让结论为假。'],
+    ['Adakah satu baris dengan premis palsu cukup untuk menunjukkan hujah tidak sah?','Contoh balas mesti menjadikan semua premis benar dan kesimpulan palsu.'],
+  ]],
+  ['Modus ponens',[
+    ['已知 P 为真且 P 蕴含 Q，能推出 Q 吗？','可以。肯定前件式允许从 P 和 P → Q 推出 Q。'],
+    ['Daripada P dan P mengimplikasikan Q, bolehkah kita menyimpulkan Q?','Ya. Modus ponens membolehkan kita menyimpulkan Q daripada P dan P → Q.'],
+  ]],
+]);
+
+export function localizedDemoQuestion(question, language) {
+  if (language==='en') return question;
+  const title=[...CHECKS].find(([, [prompt]])=>prompt===question.prompt)?.[0];
+  const fields=CHECK_TRANSLATIONS.get(title)?.[language==='zh'?0:1];
+  if (!fields) return null;
+  const [prompt,explanation]=fields;
+  return {...question,prompt,explanation};
+}
+
 // Only public Example assets enter here. Every prepared note links to a committed original page.
 export async function seedDemoProgress({storage,map,loadPages,prepared={},language='en',reset=false,now=Date.now()}) {
   const rows=await storage.load(map.courseId);

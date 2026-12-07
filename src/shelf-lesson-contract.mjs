@@ -281,6 +281,13 @@ export function assistantLanguageMatches(answer, language) {
   return language==='ms' ? english<4 || malay>0 : malay<4 || english>0;
 }
 
+export function practiceLanguageMatches(question, language) {
+  const { prompt, explanation, options, kind, answer, rubric } = question;
+  if (![prompt,explanation].every(text=>typeof text==='string'&&assistantLanguageMatches(text,language))) return false;
+  const fields = kind==='short_answer' ? [answer,...(rubric ?? [])] : options ?? [];
+  return fields.every(text=>typeof text==='string'&&assistantLanguageMatches(text,language));
+}
+
 function assessmentEnvelope(value, input) {
   if (!value || Array.isArray(value) || typeof value !== 'object' || !Object.hasOwn(value,'result')) return false;
   const bindings = ['schema', 'requestId', 'courseId', 'materialRevision', 'language'];
