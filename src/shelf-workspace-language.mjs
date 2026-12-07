@@ -983,6 +983,10 @@ Object.assign(copy, {
   "{file} unlocked · {count} concepts ready": [
     "{file} dibuka kunci · {count} konsep sedia",
     "{file} 已解锁 · 已提炼 {count} 个核心知识点"
+  ],
+  "Original PDF": [
+    "PDF asal",
+    "原版 PDF"
   ]
 });
 
