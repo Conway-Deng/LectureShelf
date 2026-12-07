@@ -3,6 +3,7 @@
   "name": "lectureshelf",
   "main": "worker/index.mjs",
   "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["fetch_redirect_error"],
   "vars": {
     "TUTOR_MODE": "disabled",
     "COURSE_ORGANIZATION_MODE": "flash",
