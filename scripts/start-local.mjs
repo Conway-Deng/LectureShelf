@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from './build.mjs';
+import { FLASH_MODEL } from '../src/shelf-organization-wire.mjs';
 import { createLocalTutorServer } from '../server/local-tutor.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -83,7 +84,7 @@ const server = createLocalTutorServer({
   organizationMode,
   organizationKey,
   courseAITotalTokenLimit: process.env.COURSE_AI_TOTAL_TOKEN_LIMIT,
-  courseAIAnalysisModel: process.env.COURSE_AI_ANALYSIS_MODEL,
+  courseAIAnalysisModel: process.env.COURSE_AI_ANALYSIS_MODEL || FLASH_MODEL,
   browserAccess: true,
 });
 

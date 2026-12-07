@@ -1,4 +1,4 @@
-import { isCourseAI } from '../src/shelf-lesson-contract.mjs';
+import { isCourseAI, parseLessonResult } from '../src/shelf-lesson-contract.mjs';
 import { COURSE_AI_BODY_BYTES, ASSISTANT_BODY_BYTES } from '../src/shelf-organization-wire.mjs';
 import {
   MAX_BODY_BYTES, REQUEST_WINDOW_MS, TUTOR_API, parseTutorRequest, parseTutorResult, tutorResult,
@@ -142,6 +142,10 @@ export class TutorLedger {
       tokens INTEGER NOT NULL, state TEXT NOT NULL
     )`);
     this.sql.exec('CREATE INDEX IF NOT EXISTS course_ai_requests_time ON course_ai_requests(created_at)');
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS course_ai_cache (
+      cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at INTEGER NOT NULL
+    )`);
+    this.sql.exec('CREATE INDEX IF NOT EXISTS course_ai_cache_time ON course_ai_cache(created_at)');
     this.sql.exec(`CREATE TABLE IF NOT EXISTS organization_consents (
       request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, grant_id TEXT NOT NULL, expires_at INTEGER NOT NULL
     )`);
@@ -166,9 +170,13 @@ export class TutorLedger {
     const modern = organization && isCourseAI(input.study);
     const prepared = organization ? prepareOrganization(input, { analysisModel: this.env.COURSE_AI_ANALYSIS_MODEL }) : prepareIlmu(input);
     if (!prepared) return fallback('input_limit', 400);
-    const [requestDigest, sourceDigest] = await Promise.all([
+    const [requestDigest, sourceDigest, analysisCacheKey] = await Promise.all([
       fingerprint(organization ? [ORGANIZATION_API, input] : input),
       !organization && input.materialRevision && fingerprint(input.sources),
+      modern && input.study?.operation === 'analyze' && fingerprint([
+        'v1-analyze', prepared.model, input.language, Boolean(input.study.localized),
+        input.study.material, input.sources.map(({ id, excerpt }) => [id, excerpt]),
+      ]),
     ]);
     const now = Date.now();
     if (Math.abs(now - input.issuedAt) > REQUEST_WINDOW_MS) return fallback('invalid_request', 400);
@@ -205,6 +213,34 @@ export class TutorLedger {
       return cached ? json(cached) : unavailable(input, 'outline_used', 409);
     }
 
+    if (analysisCacheKey) {
+      let cachedHit = null;
+      try {
+        const [entry] = this.sql.exec('SELECT payload FROM course_ai_cache WHERE cache_key = ?', analysisCacheKey).toArray();
+        if (entry?.payload) {
+          const parsed = JSON.parse(entry.payload);
+          const rebound = parseLessonResult({
+            ...parsed,
+            schema: input.schema,
+            requestId: input.requestId,
+            courseId: input.courseId,
+            materialRevision: input.materialRevision,
+            language: input.language,
+          }, input);
+          if (rebound) {
+            cachedHit = rebound;
+            this.storage.transactionSync(() => {
+              this.sql.exec('UPDATE course_ai_requests SET state = ?, tokens = ? WHERE id = ?', 'complete', 0, input.requestId);
+              this.sql.exec('UPDATE course_ai_cache SET created_at = ? WHERE cache_key = ?', now, analysisCacheKey);
+            });
+          }
+        }
+      } catch {
+        cachedHit = null;
+      }
+      if (cachedHit) return json(cachedHit);
+    }
+
     const { result, reason, tokens } = organization
       ? await runOrganization(prepared, input, this.env.ILMU_PRODUCT_API_KEY, this.organizationTransport)
       : await runIlmuMock(prepared, input, this.scenario, this.transport);
@@ -212,6 +248,10 @@ export class TutorLedger {
     this.storage.transactionSync(() => {
       this.sql.exec(modern ? 'UPDATE course_ai_requests SET state = ?, tokens = ? WHERE id = ?' : 'UPDATE tutor_requests SET state = ?, tokens = ? WHERE id = ?',
         result ? 'complete' : 'uncertain', tokens ?? prepared.reserved, input.requestId);
+      if (analysisCacheKey && result && Array.isArray(result.topics) && result.topics.length > 0) {
+        this.sql.exec('INSERT OR REPLACE INTO course_ai_cache VALUES (?, ?, ?)', analysisCacheKey, JSON.stringify(result), now);
+        this.sql.exec('DELETE FROM course_ai_cache WHERE cache_key NOT IN (SELECT cache_key FROM course_ai_cache ORDER BY created_at DESC LIMIT 256)');
+      }
       if (result?.outline) {
         this.sql.exec('UPDATE tutor_outlines SET offsets = ? WHERE course_id = ? AND revision = ?',
           outlineOffsets(result, input.sources), input.courseId, input.materialRevision);

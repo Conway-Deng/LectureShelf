@@ -913,6 +913,54 @@ Object.assign(copy, {
   "Study sheet exported": [
     "Helaian ulang kaji dieksport",
     "已导出考前溯源速查表 (.md)"
+  ],
+  "concepts": [
+    "konsep",
+    "个知识点"
+  ],
+  "Analyzing…": [
+    "Sedang menganalisis…",
+    "分析中…"
+  ],
+  "Queued": [
+    "Dalam giliran",
+    "排队中"
+  ],
+  "Analyze first": [
+    "Analisis dahulu",
+    "优先分析"
+  ],
+  "Retry": [
+    "Cuba semula",
+    "重试"
+  ],
+  "Analyzing with ILMU AI…": [
+    "Menganalisis dengan ILMU AI…",
+    "正在调用 ILMU AI 解析重点…"
+  ],
+  "Queued — prioritized next": [
+    "Dalam giliran — diutamakan seterusnya",
+    "已加入优先队列 — 即将解析"
+  ],
+  "Each material unlocks automatically as soon as it finishes. You can read the original now or study any unlocked material.": [
+    "Setiap bahan dibuka kunci secara automatik sebaik sahaja selesai. Anda boleh membaca bahan asal sekarang atau belajar bahan yang telah dibuka kunci.",
+    "每份课件分析完成后会立即解锁，无需等待整门课；你现在就可以先阅读原件，或学习已解锁章节。"
+  ],
+  "Read original PDF now": [
+    "Baca PDF asal sekarang",
+    "立即阅读原版 PDF"
+  ],
+  "Read original material now": [
+    "Baca bahan asal sekarang",
+    "立即阅读原版课件"
+  ],
+  "Study unlocked": [
+    "Belajar yang dibuka kunci",
+    "去学习已解锁章节"
+  ],
+  "{file} unlocked · {count} concepts ready": [
+    "{file} dibuka kunci · {count} konsep sedia",
+    "{file} 已解锁 · 已提炼 {count} 个核心知识点"
   ]
 });
 

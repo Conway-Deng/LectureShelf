@@ -49,6 +49,7 @@ import { createLessonWorkspace } from './shelf-lesson-workspace.mjs';
 import { createCourseStore } from './shelf-course-store.mjs';
 import { matchVerbatimSpan } from './shelf-lesson-contract.mjs';
 import { extractPptxSlideMedia } from './shelf-pptx.mjs';
+import { mainTopics } from './shelf-course-engine.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -275,6 +276,11 @@ const lessonWorkspace = createLessonWorkspace({
   onProgress: () => lessonWorkspace.renderProgress(),
   onSelection: markStudySelection,
   onFileTopics: renderStudyFiles,
+  onFileUnlocked: (file, next) => {
+    if (!IS_REAL_BROWSER) return;
+    const count = mainTopics(next?.topics || []).length;
+    showToast(t('{file} unlocked · {count} concepts ready').replace('{file}', file.fileName).replace('{count}', String(count)));
+  },
   t,
   locationText,
 });

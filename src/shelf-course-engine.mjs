@@ -96,6 +96,38 @@ function technicalDensity(text) {
   return Math.min(5, hits ? hits.length : 0);
 }
 
+function isPureNoiseChunk(text) {
+  const trimmed = String(text ?? '').trim();
+  const compact = trimmed.replace(/\s+/gu, '');
+  if (compact.length < 28 && !/:=|∀|∃|→|=|O\(/u.test(trimmed)) return true;
+  if (trimmed.length < 260 && /^\s*(?:thank\s+you|thanks|any\s+questions\??|questions\??|q\s*&\s*a|end\s+of\s+(?:lecture|slides|module)|references|bibliography|further\s+reading|reading\s+list|table\s+of\s+contents|contents|agenda|lecture\s+outline)\b[\s\S]{0,240}$/iu.test(trimmed)) {
+    return technicalDensity(trimmed) === 0;
+  }
+  if (/^\s*(?:references|bibliography|reading\s+list)\b/iu.test(trimmed) && technicalDensity(trimmed) === 0) return true;
+  return false;
+}
+
+export function pruneAnalysisChunks(chunks) {
+  if (!Array.isArray(chunks) || chunks.length < 4) return chunks;
+  const tokenSets = chunks.map(chunk => new Set(terms(chunk.text)));
+  const subsumed = new Array(chunks.length).fill(false);
+  // Collapse PowerPoint incremental-reveal animations where Slide i is strictly subsumed by Slide i+1.
+  for (let i = 0; i < chunks.length - 1; i++) {
+    const aRef = chunks[i].ref, bRef = chunks[i + 1].ref;
+    if (!aRef || !bRef || aRef.fileName !== bRef.fileName || aRef.number + 1 !== bRef.number) continue;
+    const A = tokenSets[i], B = tokenSets[i + 1];
+    if (A.size < 4 || B.size < A.size) continue;
+    let hits = 0;
+    for (const token of A) if (B.has(token)) hits++;
+    if (hits / A.size >= 0.88) subsumed[i] = true;
+  }
+  const notSubsumed = chunks.filter((_, i) => !subsumed[i]);
+  const kept = notSubsumed.filter(chunk => !isPureNoiseChunk(chunk.text));
+  if (kept.length) return kept;
+  if (notSubsumed.length) return notSubsumed;
+  return chunks;
+}
+
 export function retrieval(map, question, history = [], topic = null, file = null, knowledge = [], fullPassages = null, scopeFile = false, page = null, assessment = null) {
   const isPracticeGen = assessment === 'generate' || assessment === 'variant';
   const practiceQueryText = [topic?.title, topic?.explanation, ...knowledge.flatMap(k => [k.title, ...Object.values(k.translations || {}).map(v => v.title)])].filter(Boolean).join(' ');

@@ -6,6 +6,7 @@
   "vars": {
     "TUTOR_MODE": "disabled",
     "COURSE_ORGANIZATION_MODE": "flash",
+    "COURSE_AI_ANALYSIS_MODEL": "ilmu-glm-5.3-flash",
     "COURSE_AI_PUBLIC_ACCESS": "true",
     "COURSE_AI_TOTAL_TOKEN_LIMIT": "1000000"
   },

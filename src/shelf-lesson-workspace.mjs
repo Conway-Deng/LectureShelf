@@ -1,4 +1,4 @@
-import { ANALYSIS_SCHEMA, ANALYSIS_RECORD, orderedAnalysisFiles, topicText, allChunks, analysisDraft, analysisRetryPlan, assistantDraft, blankAnalysis, clip, fileIdentity, groupLessons, mergeAnalysis, mainTopics, sendCourseAI, topicIdentity } from './shelf-course-engine.mjs';
+import { ANALYSIS_SCHEMA, ANALYSIS_RECORD, orderedAnalysisFiles, topicText, allChunks, pruneAnalysisChunks, analysisDraft, analysisRetryPlan, assistantDraft, blankAnalysis, clip, fileIdentity, groupLessons, mergeAnalysis, mainTopics, sendCourseAI, topicIdentity } from './shelf-course-engine.mjs';
 import { practiceKey, parsePractice, parseGrade, gradeObjective, practicePrompt, gradePrompt, verifiedVariant } from './shelf-practice.mjs';
 import { createCourseStore } from './shelf-course-store.mjs';
 
@@ -7,7 +7,7 @@ const emptyChat = () => [];
 const isComplete = value => value.total > 0 && value.next === value.total;
 
 export function createLessonWorkspace({ getScope, loadPages, openSource, openOriginal, onProgress, onSelection,
-  onFileTopics, onKnowledge = () => {}, onError = () => {}, getSplitView = () => false, isPublicAIReady = () => false, onOpenTopic = null, onOpenAISettings = null, storage = createCourseStore(), t, locationText }) {
+  onFileTopics, onFileUnlocked = () => {}, onKnowledge = () => {}, onError = () => {}, getSplitView = () => false, isPublicAIReady = () => false, onOpenTopic = null, onOpenAISettings = null, storage = createCourseStore(), t, locationText }) {
   const get = id => document.getElementById(id);
   const ids = ['lesson-coach','lesson-title','lesson-intro','lesson-run','lesson-original','lesson-knowledge','lesson-status',
     'lesson-index','lesson-topics','lesson-detail','lesson-chat-form','lesson-chat-question','lesson-chat-submit',
@@ -19,7 +19,13 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
   const courses = new Map(), loading = new Map(), deleted = new Set(), manual = new Map(), failures = new Map(), waiting = new Map();
   const chats = new Map(), consecutiveFailures = new Map();
   let chatScope = 'course';
-  let selected = null, activeTopic = null, timer = null, running = null;
+  let selected = null, activeTopic = null, timer = null;
+  const MAX_CONCURRENT = 2;
+  const activeJobs = new Map();
+  let priorityFileKey = null;
+  const courseJobs = id => [...activeJobs.values()].filter(j => j.courseId === id);
+  const isFileRunning = file => Boolean(file && activeJobs.has(fileIdentity(file)));
+  const isCourseRunning = id => courseJobs(id).length > 0;
   const expandedGroups=new Set(); let practice=null; const practiceBusy=new Map();
   const groups=()=>groupLessons(getScope().map?.files||[],read);
   const groupFor=file=>groups().find(g=>g.materials.some(m=>fileIdentity(m.file)===fileIdentity(file)));
@@ -83,7 +89,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     const data = await hydrate(id);
     if (data) data.permission = null;
     manual.delete(id);
-    if (running?.courseId === id) running.controller.abort();
+    for (const j of courseJobs(id)) j.controller.abort();
     practiceBusy.get(id)?.abort();
     chats.get(id)?.abort();
     try { await storage.remove(id,'permission','full-text-v6'); } catch { onError(t('Could not save AI progress. Analysis paused to avoid duplicate work.')); }
@@ -164,6 +170,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     chatScope = canFocusFile(file) ? 'material' : 'course';
     if(file){const group=groupFor(file);if(group){expandedGroups.clear();expandedGroups.add(groupKey(group));}}
     if (!reader) onKnowledge();
+    if (file && analyze && file.status==='indexed' && !isComplete(read(file))) priorityFileKey = fileIdentity(file);
     render(); renderOutline(); onSelection();
     if (analyze) schedule();
   }
@@ -316,13 +323,24 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
         for(const item of orderedAnalysisFiles(map.files,read)){
           const extMatch=String(item.fileName||'').match(/\.([a-z0-9]+)$/i);
           const ext=extMatch?(extMatch[1].toUpperCase()==='MARKDOWN'?'MD':extMatch[1].toUpperCase()):'FILE';
-          const card=action('',()=>openOriginal(item));
+          const itemInfo=read(item), itemTopics=visibleTopics(itemInfo);
+          const itemDone=isComplete(itemInfo), itemBusy=isFileRunning(item), itemFail=Boolean(failure(item));
+          const card=action('',()=>{
+            if(itemDone && itemTopics.length) newSelection(item,false);
+            else if(permitted(courseId) && item.status==='indexed'){ priorityFileKey=fileIdentity(item); newSelection(item,true); }
+            else openOriginal(item);
+          });
           card.className='secondary welcome-material-card';
           card.dataset.ext=ext;
           const badge=node('span',ext); badge.className='file-badge';
+          const pillState=itemDone?'unlocked':itemBusy?'analyzing':itemFail?'retry':(permitted(courseId)&&item.status==='indexed')?'queued':'local';
+          const pillText=itemDone?`✓ ${itemTopics.length} ${t('concepts')}`:itemBusy?t('Analyzing…'):itemFail?t('Retry'):(permitted(courseId)&&item.status==='indexed')?t('Queued'):(item.total!=null?`${item.committed}/${item.total} · ${t('Read now')}`:t('Read now'));
+          const pill=node('span',pillText); pill.className='material-status-pill'; pill.dataset.state=pillState;
           const title=node('strong',item.fileName);
-          const detail=node('small',item.total!=null?`${item.committed}/${item.total} · ${t('Read now')}`:t('Read now'));
-          card.append(badge,title,detail);
+          const detail=node('small',itemDone?t('Open in Study Space'):item.total!=null?`${item.committed}/${item.total} · ${t('Read now')}`:t('Read now'));
+          const top=node('div'); top.className='welcome-card-top';
+          top.append(badge,pill);
+          card.append(top,title,detail);
           grid.append(card);
         }
         welcome.append(grid);
@@ -342,15 +360,16 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
       nodes['lesson-title'].textContent=lesson.title||file.fileName;
       nodes['lesson-intro'].textContent=file.fileName+(isComplete(lesson)?'': ' · '+t('Analyzing remaining text…'));
       if(lesson.omittedTopics) nodes['lesson-intro'].textContent+=' · '+t('Some unverified notes were omitted.');
+      const courseRunning=isCourseRunning(courseId), fileRunning=isFileRunning(file);
       nodes['lesson-run'].hidden=isComplete(lesson)||file.status!=='indexed';
       nodes['lesson-run'].textContent=t(failure(file)?'Retry analysis':lesson.next?'Continue analysis':'Analyze this material');
-      nodes['lesson-run'].disabled=Boolean(running)||file.status!=='indexed';
+      nodes['lesson-run'].disabled=fileRunning||file.status!=='indexed';
       if(reanalyzeBtn){
-        reanalyzeBtn.hidden=!isComplete(lesson)||file.status!=='indexed'||Boolean(running)||Boolean(practice);
-        reanalyzeBtn.disabled=Boolean(running);
+        reanalyzeBtn.hidden=!isComplete(lesson)||file.status!=='indexed'||courseRunning||Boolean(practice);
+        reanalyzeBtn.disabled=courseRunning;
       }
       if(failure(file)) nodes['lesson-status'].textContent=textStatus(failure(file));
-      if(running?.courseId===courseId && running.fileKey===fileIdentity(file)) nodes['lesson-status'].textContent=t(running.retrying?'Retrying automatically…':'Understanding material…');
+      if(fileRunning) nodes['lesson-status'].textContent=t(activeJobs.get(fileIdentity(file))?.retrying?'Retrying automatically…':'Understanding material…');
       if(!reader || split) {
         const topics=visibleTopics(lesson);
         nodes['lesson-original'].className=!topics.length?'primary':'secondary';
@@ -391,7 +410,29 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
           if(index>0)bar.append(action(t('Previous topic'),()=>choose(sequence[index-1].file,sequence[index-1].topic)));
           const next=action(t(index+1<sequence.length?'Complete & continue':'Complete & practice'),async()=>{if(!currentRef(topic.ref))return;const current=read(file);if(!current.done.includes(topicIdentity(topic)))await saveFile(file,{...current,done:[...current.done,topicIdentity(topic)]});if(!activeScope(file.courseId))return;if(index+1<sequence.length)choose(sequence[index+1].file,sequence[index+1].topic);else if(group)openPractice(group);onProgress();});next.className='primary';bar.append(next);nodes['lesson-detail'].append(bar);
         }
-        if(!topics.length) nodes['lesson-detail'].append(bubble('assistant',t(file.status==='empty'?'No extractable text. Open the original to study this material.':isComplete(lesson)?'No central learning concepts were identified. Read the original or ask the assistant.':'Read original now, or enable AI to generate structured notes and quizzes.')));
+        if(!topics.length){
+          if(permitted(courseId) && file.status==='indexed' && !isComplete(lesson) && !failure(file)){
+            const shimmer=node('div'); shimmer.className='lesson-analyzing-card';
+            const badge=node('span',t(fileRunning?'Analyzing with ILMU AI…':'Queued — prioritized next'));
+            badge.className='analyzing-badge';
+            const bars=node('div'); bars.className='analyzing-skeleton';
+            bars.append(node('span'),node('span'),node('span'));
+            const msg=node('p',t('Each material unlocks automatically as soon as it finishes. You can read the original now or study any unlocked material.'));
+            const actions=node('div'); actions.className='analyzing-actions';
+            const readOrig=action(t(file.fileName.toLowerCase().endsWith('.pdf')?'Read original PDF now':'Read original material now'),()=>openOriginal(file));
+            readOrig.className='primary';
+            actions.append(readOrig);
+            const firstUnlocked=orderedAnalysisFiles(map?.files||[],read).find(f=>fileIdentity(f)!==fileIdentity(file)&&isComplete(read(f))&&visibleTopics(read(f)).length);
+            if(firstUnlocked){
+              const jump=action(`${t('Study unlocked')}: ${firstUnlocked.fileName} →`,()=>newSelection(firstUnlocked,false));
+              actions.append(jump);
+            }
+            shimmer.append(badge,bars,msg,actions);
+            nodes['lesson-detail'].append(shimmer);
+          }else{
+            nodes['lesson-detail'].append(bubble('assistant',t(file.status==='empty'?'No extractable text. Open the original to study this material.':isComplete(lesson)?'No central learning concepts were identified. Read the original or ask the assistant.':'Read original now, or enable AI to generate structured notes and quizzes.')));
+          }
+        }
         if(lesson.quiz.length) {
           get('v10-legacy-quiz').hidden=false;
           nodes['lesson-quiz-title'].hidden=false;
@@ -424,23 +465,35 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     const files=map?.courseId===courseId?map.files:[], indexed=files.filter(f=>f.status==='indexed'), finished=indexed.filter(f=>isComplete(read(f))).length;
     const unextractable=files.filter(f=>f.status==='empty').length;
     const summary = !files.length ? '' : `${finished}/${files.length-unextractable} ${t('materials analyzed')}${unextractable?` · ${unextractable} ${t('materials without extractable text')}`:''}${map.coverage?.partial||map.coverage?.unindexed?` · ${t('Local indexing in progress')}`:''}`;
+    const jobsHere=courseJobs(courseId), courseRunning=jobsHere.length>0;
     const problem=waiting.has(courseId)?textStatus(waiting.get(courseId)):indexed.some(f=>failure(f))?t('Some materials need a retry. Your progress is saved.'):'';
-    const live=running?.courseId===courseId?` · ${t(running.retrying?'Retrying automatically…':'Understanding material…')}`:'';
+    const live=courseRunning?` · ${t(jobsHere.some(j=>j.retrying)?'Retrying automatically…':'Understanding material…')}${jobsHere.length===1&&jobsHere[0].fileName?' ('+jobsHere[0].fileName+')':''}`:'';
     const ready=files.length>0 && files.every(f=>f.status==='empty'||f.status==='indexed'&&isComplete(read(f))) && indexed.length>0;
     const notice=nodes['lesson-course-notice'];
     const omitted=indexed.reduce((n,f)=>n+(read(f).omittedTopics||0),0);
     const noticeText=ready?t('Course analysis complete. You can start learning.')+' · '+summary+(omitted?' · '+t('Some unverified notes were omitted.'):''):permitted(courseId)?(summary?`${t('AI course analysis')} · ${summary}${live}${problem?' · '+problem:''}`:t('AI will organize the course once local indexing finishes.')):'';
     if(notice.textContent!==noticeText)notice.textContent=noticeText;
     notice.hidden=!noticeText;
+    const progressWrap=get('lesson-course-progress-wrap'), progressBar=get('lesson-course-progress');
+    if(progressWrap){
+      progressWrap.hidden=!noticeText;
+      progressWrap.dataset.state=ready?'ready':courseRunning?'running':'idle';
+    }
+    if(progressBar){
+      const totalAnalyzable=Math.max(1,files.length-unextractable);
+      progressBar.max=totalAnalyzable;
+      progressBar.value=finished;
+      progressBar.hidden=!(permitted(courseId)&&indexed.length>0&&!ready);
+    }
     nodes['lesson-auto-stop'].hidden=!permitted(courseId);
-    nodes['lesson-outline-start'].hidden=Boolean(permitted(courseId)&&(ready&&!problem||running?.courseId===courseId));
-    nodes['lesson-outline-start'].disabled=!indexed.length||Boolean(running?.courseId===courseId);
+    nodes['lesson-outline-start'].hidden=Boolean(permitted(courseId)&&(ready&&!problem||courseRunning));
+    nodes['lesson-outline-start'].disabled=!indexed.length||courseRunning;
     nodes['lesson-outline-start'].textContent=t(!permitted(courseId)?'Enable course AI':problem?'Retry incomplete analysis':ready?'Course analysis ready':'Continue course analysis');
     if(permitted(courseId)&&ready&&!problem)nodes['lesson-outline-start'].disabled=true;
     const outlineCta=get('lesson-outline-ai-cta');
     if(outlineCta){
-      outlineCta.hidden=Boolean(permitted(courseId)||!indexed.length||running?.courseId===courseId);
-      outlineCta.disabled=!indexed.length||Boolean(running?.courseId===courseId);
+      outlineCta.hidden=Boolean(permitted(courseId)||!indexed.length||courseRunning);
+      outlineCta.disabled=!indexed.length||courseRunning;
     }
     const allGroups = groupLessons(files, read);
     if (allGroups.length && expandedGroups.size === 0) expandedGroups.add(groupKey(allGroups[0]));
@@ -457,7 +510,19 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
         const row=node('li');row.className='v10-tree-material';row.append(node('small',`${kind==='lecture'?t('Lecture'):kind==='lab'?t('Lab'):kind==='exercise'?t('Practice'):t('Material')} · ${info.title||file.fileName}`));
         const topics=visibleTopics(info);
         for(const topic of topics){const studied=info.done.includes(topicIdentity(topic));const button=action(`${studied?'✓':'○'}  ${localTopic(topic).title}`,()=>{choose(file,topic);nodes['lesson-outline'].querySelector?.('.v10-tree-topic[aria-current=true]')?.focus();});button.className='v10-tree-topic';button.setAttribute('aria-current',String(!practice&&activeFile()&&fileIdentity(activeFile())===fileIdentity(file)&&activeTopic&&topicIdentity(activeTopic)===topicIdentity(topic)));row.append(button);}
-        if(!topics.length)row.append(action(t('Original material'),()=>openOriginal(file)));
+        if(!topics.length){
+          const acts=node('div'); acts.className='v10-tree-material-actions';
+          acts.append(action(t('Original material'),()=>openOriginal(file)));
+          if(isFileRunning(file)){
+            const pill=node('span',t('Analyzing…')); pill.className='outline-status-pill'; pill.dataset.state='analyzing';
+            acts.append(pill);
+          }else if(permitted(courseId)&&file.status==='indexed'&&!isComplete(info)&&!failure(file)){
+            const pri=action(t('Analyze first'),()=>{priorityFileKey=fileIdentity(file);return startAnalysis(file);});
+            pri.className='secondary outline-prioritize-btn';
+            acts.append(pri);
+          }
+          row.append(acts);
+        }
         materials.append(row);
       }
       if(groupTopics(group).length){const item=node('li');item.append(action(t('Lesson practice'),()=>openPractice(group)));item.className='v10-tree-practice';materials.append(item);}}
@@ -714,13 +779,31 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     }
     return lines.join('\n').trim()+'\n';
   }
+  function pickNextFile(courseId, map, consume = false) {
+    const eligible = orderedAnalysisFiles(map.files, read).filter(f => f.status === 'indexed' && !isComplete(read(f)) && !failure(f) && !activeJobs.has(fileIdentity(f)));
+    if (!eligible.length) return null;
+    if (priorityFileKey) {
+      const hit = eligible.find(f => fileIdentity(f) === priorityFileKey);
+      if (hit) { if (consume) priorityFileKey = null; return hit; }
+    }
+    return eligible[0];
+  }
   function schedule() {
     const {courseId,map}=getScope();
     if(!courseId||map?.courseId!==courseId||deleted.has(courseId))return;
     if(!cached(courseId)){if(!waiting.has(courseId)&&!loading.has(courseId))void hydrate(courseId).then(data=>{if(data)schedule();});return;}
-    if(!permitted(courseId)||waiting.has(courseId)||running||timer)return;
-    if(!map.files.some(f=>f.status==='indexed'&&!isComplete(read(f))&&!failure(f)))return;
-    timer=setTimeout(()=>{timer=null;void analyzeNext();},200);timer.unref?.();
+    if(!permitted(courseId)||waiting.has(courseId)||courseJobs(courseId).length>=MAX_CONCURRENT||timer)return;
+    if(!pickNextFile(courseId,map,false))return;
+    timer=setTimeout(()=>{
+      timer=null;
+      const scope=getScope();
+      if(!scope.courseId||scope.map?.courseId!==scope.courseId||!permitted(scope.courseId)||waiting.has(scope.courseId))return;
+      while(courseJobs(scope.courseId).length<MAX_CONCURRENT){
+        const nextFile=pickNextFile(scope.courseId,scope.map,true);
+        if(!nextFile)break;
+        void analyzeFile(nextFile);
+      }
+    },120);timer.unref?.();
   }
   async function locked(name, run) {
     if(globalThis.navigator?.locks?.request)return navigator.locks.request(name,{ifAvailable:true},lock=>lock?run():false);
@@ -729,26 +812,28 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
   function pause(ms,signal) {
     return new Promise(resolve=>{if(signal.aborted)return resolve();const finish=()=>{clearTimeout(handle);signal.removeEventListener('abort',finish);resolve();};const handle=setTimeout(finish,ms);signal.addEventListener('abort',finish,{once:true});});
   }
-  async function analyzeNext(preferred) {
+  async function analyzeFile(file) {
     const scope=getScope(),{courseId,map}=scope;
-    if(!courseId||map?.courseId!==courseId||running||!permitted(courseId)||waiting.has(courseId))return;
-    const file=orderedAnalysisFiles(map.files,read).find(f=>f.status==='indexed'&&!isComplete(read(f))&&!failure(f));
-    if(!file||file.status!=='indexed'||isComplete(read(file)))return;
+    if(!file||!courseId||map?.courseId!==courseId||!permitted(courseId)||waiting.has(courseId))return;
+    const fKey=fileIdentity(file);
+    if(activeJobs.has(fKey)||file.status!=='indexed'||isComplete(read(file)))return;
     if(needsInvite()){waiting.set(courseId,'invite');notify(courseId);return;}
-    const controller=new AbortController(),job={courseId,fileKey:fileIdentity(file),controller};running=job;notify(courseId);
+    const controller=new AbortController(),job={courseId,fileKey:fKey,fileName:file.fileName,controller,retrying:false};
+    activeJobs.set(fKey,job);notify(courseId);
     try {
-      const outcome=await locked(`lectureshelf-analysis:${courseId}`,async()=>{
-        // Refresh the exact saved checkpoint under the cross-tab lock.
+      const outcome=await locked(`lectureshelf-analysis:${courseId}:${fKey}`,async()=>{
+        // Refresh the exact saved checkpoint under the per-file cross-tab lock.
         const rows=await storage.load(courseId);
         if(deleted.has(courseId)||controller.signal.aborted||!permitted(courseId))return true;
         if(!rows.some(r=>r.type==='permission'&&r.id==='full-text-v6'&&r.value==='auto')) {cached(courseId).permission=null;return true;}
-        const disk=rows.find(r=>r.type===ANALYSIS_RECORD&&r.id===fileIdentity(file))?.value;
-        if(disk?.schema===ANALYSIS_SCHEMA)cached(courseId).files.set(fileIdentity(file),disk);
+        const disk=rows.find(r=>r.type===ANALYSIS_RECORD&&r.id===fKey)?.value;
+        if(disk?.schema===ANALYSIS_SCHEMA)cached(courseId).files.set(fKey,disk);
         const previous=read(file);
         if(isComplete(previous))return true;
         const {record,pages}=await loadPages(file);
         if(record?.status!=='complete'||!Array.isArray(pages)||record.pageCount!==pages.length)throw Error('incomplete_source');
-        const chunks=allChunks(pages,file),blank=pages.filter(p=>!p.text.trim()).length;
+        const rawChunks=allChunks(pages,file),blank=pages.filter(p=>!p.text.trim()).length;
+        const chunks=(previous.total&&previous.total===rawChunks.length)?rawChunks:pruneAnalysisChunks(rawChunks);
         if(!chunks.length){failures.set(failKey(file),'invalid_response');return true;}
         if(previous.next>chunks.length||(previous.total&&previous.total!==chunks.length))throw Error('invalid_progress');
         let cap=previous.batchCap||64;
@@ -771,27 +856,41 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
         }
         if(controller.signal.aborted||deleted.has(courseId)||!permitted(courseId))return true;
         const current=activeScope(courseId);
-        if(current&&!current.map.files.some(f=>fileIdentity(f)===fileIdentity(file)&&f.status==='indexed'))return true;
+        if(current&&!current.map.files.some(f=>fileIdentity(f)===fKey&&f.status==='indexed'))return true;
         if(result.status!=='ready') {
           const reason=result.reason||'disabled';failures.set(failKey(file),reason);
           const count=(consecutiveFailures.get(courseId)||0)+1;consecutiveFailures.set(courseId,count);
-          if(count>=2||['provider_auth','provider_rate_limit','provider_bad_request','provider_unavailable','network','invite','disabled','emergency_budget','busy'].includes(reason))waiting.set(courseId,reason);
+          if(count>=2||['provider_auth','provider_rate_limit','provider_bad_request','provider_unavailable','network','invite','disabled','emergency_budget','busy'].includes(reason)){
+            waiting.set(courseId,reason);
+            for(const j of courseJobs(courseId)) if(j!==job) j.controller.abort();
+          }
           return true;
         }
         consecutiveFailures.delete(courseId);
+        const wasComplete=isComplete(previous);
         const next=mergeAnalysis({...previous,...read(file),language:draft.input.language,batchCap:cap},result,draft,blank);
-        try{await saveFile(file,next);}catch{waiting.set(courseId,'storage');failures.set(failKey(file),'storage');}
+        try{await saveFile(file,next);if(!wasComplete&&isComplete(next))onFileUnlocked(file,next);}catch{waiting.set(courseId,'storage');failures.set(failKey(file),'storage');}
         return true;
       });
       if(outcome===false)waiting.set(courseId,'busy');
     } catch(error){if(!controller.signal.aborted&&!deleted.has(courseId))failures.set(failKey(file),error.message==='course_storage_failed'?'storage':'invalid_response');}
-    finally {if(running===job)running=null;notify(courseId);schedule();}
+    finally {if(activeJobs.get(fKey)===job)activeJobs.delete(fKey);notify(courseId);schedule();}
   }
   async function startAnalysis(file) {
     const id=getScope().courseId;if(!id||!await authorize(id))return;
-    if(getScope().courseId!==id)return;
-    waiting.delete(id);consecutiveFailures.delete(id);if(file)failures.delete(failKey(file));else for(const key of failures.keys())if(key.startsWith(`${id}:`))failures.delete(key);
-    if(timer){clearTimeout(timer);timer=null;}notify(id);return analyzeNext(file);
+    const scope=getScope();if(scope.courseId!==id)return;
+    waiting.delete(id);consecutiveFailures.delete(id);
+    if(file){failures.delete(failKey(file));priorityFileKey=fileIdentity(file);}else{for(const key of failures.keys())if(key.startsWith(`${id}:`))failures.delete(key);}
+    if(timer){clearTimeout(timer);timer=null;}notify(id);
+    if(file){const p=analyzeFile(file);schedule();return p;}
+    if(needsInvite()){waiting.set(id,'invite');notify(id);return;}
+    const started=[];
+    for(let slot=0;slot<MAX_CONCURRENT && courseJobs(id).length<MAX_CONCURRENT;slot++){
+      const nextFile=pickNextFile(id,scope.map,true);
+      if(!nextFile)break;
+      started.push(analyzeFile(nextFile));
+    }
+    return started[0];
   }
   async function ask(question) {
     const scope=getScope(),id=scope.courseId,map=scope.map,file=activeFile(),scopeFile=chatScope==='material'&&canFocusFile(file),topic=scopeFile&&!scope.reader?activeTopic:null,page=scopeFile&&scope.reader?scope.readerPage:null;
@@ -828,7 +927,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     finally{chats.delete(id);notify(id);schedule();}
   }
   async function discardCourse(id) {
-    practiceBusy.get(id)?.abort();deleted.add(id);try{localStorage.removeItem('lectureshelf:study-position:'+id);}catch{}courses.delete(id);waiting.delete(id);manual.delete(id);if(running?.courseId===id)running.controller.abort();chats.get(id)?.abort();
+    practiceBusy.get(id)?.abort();deleted.add(id);try{localStorage.removeItem('lectureshelf:study-position:'+id);}catch{}courses.delete(id);waiting.delete(id);manual.delete(id);for(const j of courseJobs(id))j.controller.abort();chats.get(id)?.abort();
     for(const key of failures.keys())if(key.startsWith(`${id}:`))failures.delete(key);
     try{await storage.deleteCourse(id);}catch{onError(t('Could not remove saved AI data. Close other tabs and try again.'));}
     // Also clear legacy V5 records, without treating sampled outlines as V6 coverage.
@@ -838,7 +937,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
   async function discardMaterial(courseId,fileName) {
     practiceBusy.get(courseId)?.abort();
     const data=await hydrate(courseId);if(!data)return;
-    if(running?.courseId===courseId&&JSON.parse(running.fileKey)[0]===fileName)running.controller.abort();
+    for(const j of courseJobs(courseId)) if(JSON.parse(j.fileKey)[0]===fileName) j.controller.abort();
     try { const rows=await storage.load(courseId); for(const row of rows) if(['file',ANALYSIS_RECORD].includes(row.type)&&JSON.parse(row.id)[0]===fileName){data.files.delete(row.id);await storage.remove(courseId,row.type,row.id);} } catch{onError(t('Could not remove saved AI data. Close other tabs and try again.'));}
   }
   nodes['lesson-ask-material'].addEventListener('click',()=>focusMaterial());
@@ -846,7 +945,7 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
   nodes['lesson-run'].addEventListener('click',()=>startAnalysis(activeFile()));
   get('lesson-reanalyze')?.addEventListener?.('click',async()=>{
     const file=activeFile();
-    if(!file||running)return;
+    if(!file||isFileRunning(file))return;
     await saveFile(file,blankAnalysis(language()));
     failures.delete(failKey(file));
     activeTopic=null;

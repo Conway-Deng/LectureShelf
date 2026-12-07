@@ -88,10 +88,13 @@
           <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-materials" data-copy>Materials</button>
           <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>Course outline</button>
         </div>
+        <div id="lesson-course-progress-wrap" class="course-progress-banner" hidden>
+          <p id="lesson-course-notice" class="course-analysis-notice" role="status" aria-live="polite" hidden></p>
+          <progress id="lesson-course-progress" value="0" max="1" hidden></progress>
+        </div>
 
         <div id="study-materials">
           <p id="study-coverage" class="status" role="status"></p>
-          <p id="lesson-course-notice" class="course-analysis-notice" role="status" aria-live="polite" hidden></p>
 
           <div id="organization-preview-root" hidden></div>
           <button id="lesson-outline-start" type="button" data-copy>Generate AI outline</button>
