@@ -18,7 +18,7 @@
         <button id="nav-progress" type="button" aria-controls="progress-view"><svg class="nav-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 12.5V9.5m5 3V4.5m5 8V7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span data-copy>Progress</span></button>
       </nav>
       <div class="header-utilities">
-        <button id="ai-status-pill" class="secondary ai-status-pill" type="button" data-ai-state="local" aria-haspopup="dialog" aria-controls="ai-settings-dialog"><span class="status-dot" aria-hidden="true"></span><span id="ai-status-label" data-copy>Local mode</span></button>
+        <button id="ai-status-pill" class="secondary ai-status-pill" type="button" data-ai-state="local" aria-haspopup="dialog" aria-controls="ai-settings-dialog" aria-label="AI settings" title="AI settings"><svg class="ai-settings-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2 9.4 5.8 13 7.2 9.4 8.6 8 12.2 6.6 8.6 3 7.2 6.6 5.8 8 2.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg><span class="status-dot" aria-hidden="true"></span><span id="ai-status-label" data-copy>Local mode</span></button>
         <button id="course-tour-help" class="secondary" type="button" hidden>Quick tour</button>
         <label for="workspace-language">
           <span class="visually-hidden" data-copy>Language</span>
@@ -98,9 +98,7 @@
 
           <div id="organization-preview-root" hidden></div>
           <button id="lesson-outline-start" type="button" data-copy>Generate AI outline</button>
-          <button id="lesson-auto-stop" class="secondary" type="button" hidden data-copy>Stop automatic AI analysis</button>
 
-          <section id="lesson-whats-new" class="recent-analysis" hidden></section>
           <div id="study-material-controls" class="search-controls" hidden>
             <label><span data-copy>Filter course files</span><input id="study-material-query" type="search" autocomplete="off"></label>
             <label><span data-copy>Sort files</span><select id="study-material-sort">
@@ -110,6 +108,8 @@
           </div>
           <p id="study-material-empty" class="hint" role="status" hidden></p>
           <ul id="study-file-list" class="chapters"></ul>
+          <section id="lesson-whats-new" class="recent-analysis" hidden></section>
+          <button id="lesson-auto-stop" class="secondary" type="button" hidden data-copy>Stop automatic AI analysis</button>
         </div>
         <div id="study-topic-list" hidden>
           <button id="lesson-outline-ai-cta" type="button" class="primary outline-ai-cta" hidden data-copy>Enable course AI</button>

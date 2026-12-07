@@ -541,7 +541,19 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     const news=nodes['lesson-whats-new'];news.replaceChildren();
     const recent=indexed.filter(f=>isComplete(read(f))).sort((a,b)=>read(b).updatedAt-read(a).updatedAt).slice(0,3);
     news.hidden=!recent.length;
-    if(recent.length){news.append(node('h3',t('Recently analyzed')));for(const file of recent){const item=node('div');item.append(action(read(file).title||file.fileName,()=>newSelection(file,false)),node('small',file.fileName));news.append(item);}}
+    if(recent.length){
+      news.append(node('h3',t('Recently analyzed')));
+      for(const file of recent){
+        const item=node('div');
+        const aiTitle=(read(file).title||'').trim();
+        const baseName=file.fileName.replace(/\.[^.]+$/u,'').trim();
+        item.append(action(aiTitle||file.fileName,()=>newSelection(file,false)));
+        if(aiTitle && aiTitle.toLowerCase()!==baseName.toLowerCase() && aiTitle.toLowerCase()!==file.fileName.toLowerCase()){
+          item.append(node('small',file.fileName));
+        }
+        news.append(item);
+      }
+    }
   }
   function openPractice(group){
     const scope=getScope(), key=practiceKey(scope.map.materialRevision,group,language());

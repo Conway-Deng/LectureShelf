@@ -1307,6 +1307,7 @@ function renderStudyFiles() {
   els.studyCoverage.textContent = coverage.total
     ? `${t(complete === coverage.total ? 'Index complete' : 'Partial coverage')} · ${complete}/${coverage.total} ${t('indexed files')}`
     : t('No course files yet.');
+  els.studyCoverage.dataset.complete = String(coverage.total > 0 && complete === coverage.total);
   els.studyFileList.replaceChildren();
   state.fileButtons.clear();
   const query = els.studyMaterialQuery.value.trim().toLowerCase();
@@ -2981,6 +2982,10 @@ function updateAIStatus(aiState) {
       ? 'This server requires an access code to use AI features. Enter it below to unlock AI notes and Q&A.'
       : 'Running in local offline mode. PDF/Word/PPT/Markdown reading, instant search, and originals work privately on your device. Start with ILMU API configured to enable AI.';
   if (label) label.textContent = t(labelKey);
+  if (pill) {
+    pill.title = t('AI Settings');
+    pill.setAttribute('aria-label', `${t('AI Settings')} · ${t(labelKey)}`);
+  }
   if (summary) summary.textContent = t(summaryKey);
   if (localTip) localTip.hidden = aiState !== 'local';
 }
