@@ -12,6 +12,34 @@ export function isKnowledgeTitle(value) {
 }
 
 export const ANALYSIS_MAX_SOURCES = 64;
+export const LESSON_PRACTICE_MAX_SOURCES = 12;
+export const isSourceBoundAssessment = assessment => ['lesson-practice','variant','grade'].includes(assessment);
+
+const quoteSentences = new Intl.Segmenter('en', {granularity:'sentence'});
+const quoteWords = new Intl.Segmenter('en', {granularity:'word'});
+
+export function shortPracticeQuote(value, olderWindow = false) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  const limit = 180;
+  if (text.length <= limit) return text;
+  const sentences = Array.from(quoteSentences.segment(text), item=>item.segment.trim());
+  const lines = text.split(/\r?\n/u).map(line=>line.trim());
+  const complete = (olderWindow ? [...sentences.slice(1,-1),...lines.slice(1,-1)] : [...sentences,...lines])
+    .find(part=>part.length>=24 && part.length<=limit && /\p{L}/u.test(part) && !isAdministrativeTopic(part));
+  if (complete) return complete;
+  const words = quoteWords.segment(text);
+  const start = olderWindow ? (words.containing(0)?.segment.length ?? 0) : 0;
+  const boundary = words.containing(start+limit);
+  return text.slice(start,boundary?.index ?? text.length).trim();
+}
+
+export function isAdministrativeTopic(text) {
+  return /^\s*(?:\d+[.)]\s*|[•#-]+\s*)?(?:references?|bibliography|further reading|recommended readings?|reading list|course outline|syllabus|agenda|table of contents|acknowledg(?:e)?ments?|grading policy|submission deadlines?|software installation|rujukan|bibliografi|senarai bacaan|bacaan tambahan|penghargaan|参考文献|参考资料|参考书目|推荐阅读|阅读书目|延伸阅读|课程大纲|目录|感谢|致谢|评分标准|提交截止|软件安装)(?=$|[\s:：.(（]|[\p{Script=Han}])/iu.test(text ?? '');
+}
+
+function isAdministrativeQuestion(text) {
+  return /\b(?:syllabus|bibliograph(?:y|ic)|reading list|office hours|submission deadline|grading policy|recommended (?:text)?books?|assigned reading|software (?:version|installation))\b|参考文献|参考书目|参考书(?:是|籍|名)|推荐(?:读物|书籍|教材|阅读)|(?:哪个|哪本|哪一本)(?:参考)?(?:书籍|书|教材)|(?:提交|作业)截止|课程大纲|安装(?:什么|哪个|哪种|哪个版本)|\b(?:bibliografi|senarai bacaan|bacaan wajib|buku (?:teks )?(?:rujukan|disyorkan)|tarikh akhir|waktu pejabat)\b/iu.test(text);
+}
 export const ANALYSIS_BODY_BYTES = 128 * 1024;
 export const isCourseAI = value => ['analyze', 'assistant'].includes(value?.operation);
 export const isAsk = value => ['ask', 'assistant'].includes(value?.operation);
@@ -22,7 +50,7 @@ export function parseLessonIntent(value) {
     if (!only(value, ['operation', 'material', 'topic', 'question', ...(hasHistory ? ['history'] : []), ...(hasKnowledge ? ['knowledge'] : []), ...(localized ? ['localized'] : []), ...(assessment ? ['assessment'] : [])])
       || !validText(value.material, 130)) return null;
     if (value.operation === 'analyze') return !assessment && !hasHistory && !hasKnowledge && (!localized || value.localized === true) && value.topic === '' && value.question === '' ? value : null;
-    if (localized || (assessment && (!['generate','variant','grade'].includes(value.assessment) || hasHistory))) return null;
+    if (localized || (assessment && (!['generate','variant','grade','lesson-practice'].includes(value.assessment) || hasHistory))) return null;
     if (value.topic !== '' && !validText(value.topic, 90) || !validText(value.question, 1200)) return null;
     if (hasHistory && (!Array.isArray(value.history) || value.history.length > 4 || !value.history.every(turn =>
       only(turn, ['question', 'answer']) && validText(turn.question, 300) && validText(turn.answer, 500)))) return null;
@@ -215,14 +243,23 @@ export function lessonProviderResult(value, input) {
   return parseLessonResult(content, input);
 }
 
-export function assessmentProviderResult(value, input) {
-  const mode = input.study.assessment;
-  if (!mode || !value || Array.isArray(value) || typeof value !== 'object') return null;
+function assessmentEnvelope(value, input) {
+  if (!value || Array.isArray(value) || typeof value !== 'object' || !Object.hasOwn(value,'result')) return false;
   const bindings = ['schema', 'requestId', 'courseId', 'materialRevision', 'language'];
   const allowed = new Set(['result', 'evidence', ...bindings]);
-  for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) return null;
-    if (bindings.includes(key) && value[key] !== input[key]) return null;
+  return Object.keys(value).every(key=>allowed.has(key) && (!bindings.includes(key) || value[key]===input[key]));
+}
+
+export function assessmentProviderResult(value, input) {
+  const mode = input.study.assessment;
+  if (!mode || !assessmentEnvelope(value,input)) return null;
+  if (mode === 'lesson-practice' || mode === 'variant') return bindLessonPractice(value,input);
+  if (mode === 'grade' && (Object.hasOwn(value.result ?? {},'sourceId') || !Object.hasOwn(value,'evidence'))) {
+    const {status,feedback:rawFeedback,sourceId} = value.result ?? {};
+    const feedback = typeof rawFeedback === 'string' ? rawFeedback.trim() : '';
+    const source = approvedAssessmentSource(input,sourceId);
+    if (!['correct','partial','incorrect','uncertain'].includes(status) || !validText(feedback,1600) || !source) return null;
+    return boundAssessmentResult(input,{status,feedback},[{sourceId:source.id,quote:source.excerpt}]);
   }
   const rawEvidence = Array.isArray(value.evidence) ? value.evidence
     : (value.evidence && typeof value.evidence === 'object' ? [value.evidence] : null);
@@ -243,8 +280,60 @@ export function assessmentProviderResult(value, input) {
   if (mode === 'grade') {
     if (!only(value.result,['status','feedback']) || !['correct','partial','incorrect','uncertain'].includes(value.result.status)
       || !validText(value.result.feedback,1600)) return null;
-  } else if (!Array.isArray(value.result) || !value.result.length || value.result.length > (mode==='variant'?1:5)) return null;
+  } else if (!Array.isArray(value.result) || !value.result.length || value.result.length > 5) return null;
+  return boundAssessmentResult(input,value.result,verifiedEvidence);
+}
+
+function approvedAssessmentSource(input,id) {
+  return id === undefined && input.sources.length === 1 ? input.sources[0] : input.sources.find(source=>source.id===id);
+}
+
+function boundAssessmentResult(input,result,evidence) {
   const {schema,requestId,courseId,materialRevision,language}=input;
   return parseLessonResult({schema,requestId,courseId,materialRevision,language,title:'',topics:[],quiz:[],
-    answer:JSON.stringify(value.result),evidence:verifiedEvidence},input);
+    answer:JSON.stringify(result),evidence},input);
+}
+
+// The model chooses an allowed ID; the server supplies the original quotation.
+function bindLessonPractice(value, input) {
+  const variant = input.study.assessment === 'variant';
+  if (!Array.isArray(value.result) || value.result.length > (variant?1:5)) return null;
+  const evidence = new Map(), prompts = new Set(), result = [];
+  for (const q of value.result) {
+    const source = q && (variant || Object.hasOwn(q,'sourceId')) && approvedAssessmentSource(input,q.sourceId);
+    const quote = source?.excerpt;
+    const prompt = typeof q?.prompt === 'string' ? q.prompt.trim() : '';
+    const explanation = typeof q?.explanation === 'string' ? q.explanation.trim() : '';
+    const key = prompt.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    if (!validText(quote,1200) || isAdministrativeTopic(quote) || !validText(prompt,700) || !validText(explanation,900)
+        || isAdministrativeQuestion(prompt) || !key || prompts.has(key)) continue;
+    const question = {kind:q.kind,prompt,explanation,sourceId:source.id};
+    if (q.kind === 'single_choice') {
+      const answer = typeof q.answer === 'string' && /^\d+$/u.test(q.answer.trim()) ? Number(q.answer) : q.answer;
+      if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 5
+          || !q.options.every(option => validText(option,300))
+          || new Set(q.options.map(option => option.normalize('NFKC').toLowerCase())).size !== q.options.length
+          || !Number.isInteger(answer) || answer < 0 || answer >= q.options.length) continue;
+      question.options = q.options;
+      question.answer = answer;
+    } else if (q.kind === 'true_false') {
+      if (typeof q.answer !== 'boolean') continue;
+      question.answer = q.answer;
+    } else if (q.kind === 'short_answer') {
+      const rawRubric = q.rubric ?? q.short_rubric;
+      const rubric = typeof rawRubric === 'string' ? [rawRubric.trim()] : rawRubric;
+      if (!validText(q.answer,900) || !Array.isArray(rubric) || !rubric.length || rubric.length > 6
+          || !rubric.every(point=>validText(point,350))) continue;
+      question.answer = q.answer;
+      question.rubric = rubric;
+    } else continue;
+    // Keep the synthesis fields bounded. Quotes travel once in evidence, not in the answer.
+    const answer = JSON.stringify([...result,question]);
+    if (answer.length > 5000 || (evidence.size === 4 && !evidence.has(source.id))) continue;
+    prompts.add(key);
+    evidence.set(source.id,{sourceId:source.id,quote});
+    result.push(question);
+  }
+  if (!result.length) return null;
+  return boundAssessmentResult(input,result,[...evidence.values()]);
 }

@@ -1,7 +1,7 @@
 import { parseOrganizationRequest } from './shelf-organization-contract.mjs';
 import { prepareOrganization, COURSE_AI_BODY_BYTES } from './shelf-organization-wire.mjs';
 import { openOrganizationRequest } from './shelf-course-analysis.mjs';
-import { ANALYSIS_MAX_SOURCES, parseLessonResult } from './shelf-lesson-contract.mjs';
+import { ANALYSIS_MAX_SOURCES, LESSON_PRACTICE_MAX_SOURCES, isAdministrativeTopic, isSourceBoundAssessment, matchVerbatimSpan, parseLessonResult, shortPracticeQuote } from './shelf-lesson-contract.mjs';
 import { classNumber } from './shelf-lesson-client.mjs';
 
 export const fileIdentity = file => JSON.stringify([file.fileName, file.hash]);
@@ -28,20 +28,23 @@ export function allChunks(pages, file, max = 1500) {
 }
 
 function draftFromChunks({ courseId, revision, language, study, chunks, cursor = 0, maxSources = study.operation === 'analyze' ? ANALYSIS_MAX_SOURCES : 4 }) {
-  const sources = [], references = new Map();
+  const sources = [], references = new Map(), practiceQuotes = new Map();
   const base = { schema: 1, requestId: crypto.randomUUID(), issuedAt: Date.now(), courseId, materialRevision: revision, language, study };
   for (const chunk of chunks.slice(cursor, cursor + maxSources)) {
     if (chunk.ref.courseId !== courseId) throw new Error('source_scope');
     const id = `s${sources.length + 1}`;
     sources.push({ id, courseId, versionHash: chunk.ref.hash, kind: 'other', label: null, excerpt: chunk.text });
     references.set(id, chunk.ref);
+    if (chunk.quote) practiceQuotes.set(id,chunk.quote);
   }
   while (sources.length) {
     const input = parseOrganizationRequest({ ...base, sources, consent: { accepted: true, courseId, materialRevision: revision, sourceIds: sources.map(s => s.id) } });
     if (input && prepareOrganization(input) && new TextEncoder().encode(JSON.stringify(input)).length <= COURSE_AI_BODY_BYTES) {
-      return { input, references, next: cursor + sources.length, total: chunks.length };
+      return { input, references, practiceQuotes, next: cursor + sources.length, total: chunks.length };
     }
-    references.delete(sources.pop().id);
+    const removed = sources.pop().id;
+    references.delete(removed);
+    practiceQuotes.delete(removed);
   }
   return null;
 }
@@ -178,6 +181,69 @@ export function assistantDraft({ map, courseName, language, question, history = 
       ...(assessment && { assessment }), ...(previous.length && { history: previous }), ...(result.knowledge && { knowledge: result.knowledge }) } });
 }
 
+function practiceLocation(ref) {
+  return JSON.stringify([fileIdentity(ref),ref.kind,ref.number]);
+}
+
+function practiceChunk(page, candidate, olderWindow = false) {
+  const quote = shortPracticeQuote(matchVerbatimSpan(page.text,candidate),olderWindow);
+  if (!quote || isAdministrativeTopic(quote)) return null;
+  const match = page.text.indexOf(quote);
+  const start = Math.max(0,match-110);
+  const text = page.text.slice(start,start+660).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu,'').trim();
+  return {ref:page.ref,text,quote};
+}
+
+export function practiceFollowupDraft({map,courseName,language,question,fullPassages,topic,assessment}) {
+  if (!topic?.ref || topic.ref.courseId!==map.courseId || !map.files.some(file=>file.status==='indexed' && fileIdentity(file)===fileIdentity(topic.ref))) return null;
+  const page = fullPassages.find(({ref})=>ref?.courseId===map.courseId && practiceLocation(ref)===practiceLocation(topic.ref));
+  const chunk = page && practiceChunk(page,topic.quote,true);
+  if (!chunk) return null;
+  return draftFromChunks({courseId:map.courseId,revision:map.materialRevision,language,chunks:[chunk],study:{
+    operation:'assistant', assessment, material:clip(courseName,130)||'Course', topic:clip(topic.title,90), question:clip(question,1200),
+  }});
+}
+
+export function lessonPracticeDraft({map, courseName, language, question, topics, fullPassages, materialKinds = new Map(), fallback = false}) {
+  const active = new Set(map.files.filter(file=>file.status==='indexed').map(fileIdentity));
+  const pages = new Map(fullPassages.filter(({ref})=>ref?.courseId===map.courseId && active.has(fileIdentity(ref)))
+    .map(page=>[practiceLocation(page.ref),page]));
+  const byFile = new Map(), seen = new Set();
+  for (const topic of topics) {
+    if (topic.ref?.courseId !== map.courseId || isAdministrativeTopic(topic.title)
+        || Object.values(topic.translations ?? {}).some(value=>isAdministrativeTopic(value?.title))) continue;
+    const page = pages.get(practiceLocation(topic.ref));
+    if (!page || isAdministrativeTopic(page.text.split(/\r?\n/u,1)[0])) continue;
+    const chunk = practiceChunk(page,topic.quote);
+    if (!chunk) continue;
+    const id = JSON.stringify([practiceLocation(page.ref),chunk.quote]);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const file = fileIdentity(page.ref);
+    if (!byFile.has(file)) byFile.set(file,[]);
+    byFile.get(file).push({...chunk,title:topicText(topic,language).title,kind:materialKinds.get(file)});
+  }
+  // Alternate between Lecture/Lab/Exercise files; sample across each file
+  // instead of only taking the earliest slides of a long lecture.
+  const limit = fallback ? 6 : LESSON_PRACTICE_MAX_SOURCES;
+  const groups = [...byFile.values()];
+  const chunks = [];
+  if (!groups.length) return null;
+  const fairShare = Math.max(1,Math.floor(limit/groups.length));
+  const samples = groups.map(group=>{
+    const count = Math.min(group.length,fairShare);
+    const offsets = new Set(Array.from({length:count},(_,index)=>count===1?0:Math.round(index*(group.length-1)/(count-1))));
+    return [...group.filter((_,index)=>offsets.has(index)),...group.filter((_,index)=>!offsets.has(index))];
+  });
+  for (let offset=0; chunks.length<limit && samples.some(items=>offset<items.length); offset++) {
+    for (const items of samples) if (items[offset] && chunks.length<limit) chunks.push(items[offset]);
+  }
+  const knowledge = chunks.map(({title,kind},index)=>`s${index+1}: ${kind && kind!=='other' ? '['+kind+'] ' : ''}${clip(title,90)}`).join('\n');
+  return draftFromChunks({courseId:map.courseId,revision:map.materialRevision,language, chunks,maxSources:limit,study:{
+    operation:'assistant',assessment:'lesson-practice',material:clip(courseName,130)||'Course',topic:'',question,knowledge,
+  }});
+}
+
 export function analysisRetryPlan(reason, count) {
   if (['provider_rate_limit','busy','provider_unavailable','network'].includes(reason)) return {maxSources:count,delay:reason==='provider_rate_limit'?8000:reason==='busy'?4000:2000};
   if (['timeout','response_truncated','provider_context','invalid_response','input_limit'].includes(reason) && count>0) return {maxSources:Math.max(1,Math.floor(count/2)),delay:1000};
@@ -189,8 +255,12 @@ export async function sendCourseAI(draft, invite, options = {}) {
   const decoded = parseLessonResult(response.value, draft.input);
   if (!decoded) return { status: 'error', reason: 'invalid_response' };
   const mapped = ({ evidence, ...value }) => ({ ...value, quote: evidence.quote, ref: draft.references.get(evidence.sourceId) });
+  const assessment = isSourceBoundAssessment(draft.input.study.assessment);
   return { status: 'ready', title: decoded.title, topics: decoded.topics.map(mapped), quiz: decoded.quiz.map(mapped), answer: decoded.answer,
-    sources: decoded.evidence.map(e => ({ quote: e.quote, ref: draft.references.get(e.sourceId) })),
+    sources: decoded.evidence.map(e => {
+      const anchor = assessment && draft.practiceQuotes?.get(e.sourceId);
+      return {quote:anchor && e.quote.includes(anchor) ? anchor : e.quote,ref:draft.references.get(e.sourceId),...(assessment && {sourceId:e.sourceId})};
+    }),
     classification: decoded.classification ? mapped(decoded.classification) : null, omittedTopics: decoded.omittedTopics || 0 };
 }
 

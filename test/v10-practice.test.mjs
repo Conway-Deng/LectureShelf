@@ -173,3 +173,176 @@ test('assistant adapter binds omitted schema, deduplicates and caps >4 citations
  assert.equal(lessonProviderResult({requestId:'wrong',courseId:'logic',materialRevision:'b'.repeat(64),language:'zh',answer:'x',evidence:[]},input),null);
  assert.equal(lessonProviderResult({requestId:'req-assist',courseId:'logic',materialRevision:'b'.repeat(64),language:'zh',answer:'x',evidence:[{sourceId:'s1',quote:'completely invented'}]},input),null);
 });
+
+test('lesson practice selects verified concepts across the lecture and lab, excluding bibliography and old versions',async()=>{
+ const {lessonPracticeDraft,fileIdentity}=await import('../src/shelf-course-engine.mjs');
+ const {parseOrganizationRequest}=await import('../src/shelf-organization-contract.mjs');
+ const lecture={courseId:'cs',fileName:'Lecture 01.pdf',hash:'a'.repeat(64),status:'indexed'};
+ const lab={...lecture,fileName:'Lab 01.pdf',hash:'b'.repeat(64)};
+ const pages=Array.from({length:12},(_,i)=>({ref:{...lecture,kind:'pdf-page',number:i+1},text:`A topic on an array is studied at step ${i+1}.`}));
+ pages.push({ref:{...lab,kind:'pdf-page',number:1},text:'Two Sum looks up the complement in an existing hash map.'});
+ pages.push({ref:{...lab,kind:'pdf-page',number:2},text:'References\nRead Algorithms by an author.'});
+ const topics=pages.map(({ref,text},i)=>({ref,title:i<12?`Array operation ${i+1}`:i===12?'Two Sum':'推荐阅读',quote:text}));
+ topics.push({...topics[0],title:'Another definition',ref:{...topics[0].ref,hash:'c'.repeat(64)}});
+ const args={map:{courseId:'cs',materialRevision:'d'.repeat(64),files:[lecture,lab]},courseName:'Algo',language:'zh',
+  question:'Generate practice',topics,fullPassages:pages,materialKinds:new Map([[fileIdentity(lecture),'lecture'],[fileIdentity(lab),'lab']])};
+ const draft=lessonPracticeDraft(args);
+ assert.ok(parseOrganizationRequest(draft.input));
+ assert.equal(draft.input.sources.length,12);
+ assert.equal(draft.references.get('s2').fileName,lab.fileName);
+ assert.match(draft.input.study.knowledge,/s2: \[lab\] Two Sum/);
+ assert.ok([...draft.references.values()].some(ref=>ref.fileName===lecture.fileName&&ref.number===12));
+ assert.ok(draft.input.sources.every(source=>!source.excerpt.includes('References')));
+ assert.equal(lessonPracticeDraft({...args,fallback:true}).input.sources.length,6);
+ assert.deepEqual(lessonPracticeDraft({...args,topics:[topics[12]]}).input.sources.map(s=>s.versionHash),[lab.hash]);
+ assert.equal(lessonPracticeDraft({...args,topics:[{...topics[12],quote:'fabricated'}]}),null);
+});
+
+test('lesson practice binds only the chosen active excerpt, drops invalid items and must retain a verified question',async()=>{
+ const {assessmentProviderResult}=await import('../src/shelf-lesson-contract.mjs');
+ const input={schema:1,requestId:'req',courseId:'cs',materialRevision:'a'.repeat(64),language:'zh',
+  study:{operation:'assistant',assessment:'lesson-practice'},sources:[
+   {id:'s1',excerpt:'Arrays support constant-time indexing.'},{id:'s6',excerpt:'Two Sum can look up a complement.'},
+  ]};
+ const item={kind:'true_false',prompt:'哈希表能查找目标差值吗？',answer:true,explanation:'使用补数作为键。',sourceId:'s6'};
+ const administrative={...item,prompt:'参考书是哪一本？'};
+ const invented={...item,prompt:'链表支持随机访问吗？',sourceId:'s9'};
+ const badType={...item,prompt:'答案格式不符？',answer:'yes'};
+ const normalized=assessmentProviderResult({result:[item,administrative,invented,badType,{...item,prompt:item.prompt.replace('？','')}]},input);
+ assert.deepEqual(normalized.evidence,[{sourceId:'s6',quote:input.sources[1].excerpt}]);
+ const parsed=parsePractice({status:'ready',answer:normalized.answer,sources:[
+   {sourceId:'s1',quote:input.sources[1].excerpt,ref:{...ref,number:4}},
+   {sourceId:'s6',quote:input.sources[1].excerpt,ref},
+ ]});
+ assert.equal(parsed.length,1);assert.deepEqual(parsed[0].ref,ref);assert.equal(parsed[0].quote,input.sources[1].excerpt);
+ assert.equal(assessmentProviderResult({result:[administrative,invented]},input),null);
+});
+
+test('client keeps assessment source IDs without changing ordinary Tutor citations',async()=>{
+ const {sendCourseAI,lessonPracticeDraft,assistantDraft}=await import('../src/shelf-course-engine.mjs');
+ const f={courseId:'logic',fileName:'Lecture 01.pdf',hash:'a'.repeat(64),status:'indexed'};
+ const page={ref:{...f,kind:'pdf-page',number:2},text:'A proposition has a truth value.'};
+ const args={map:{courseId:f.courseId,materialRevision:'b'.repeat(64),files:[f]},courseName:'Logic',language:'en',
+  question:'What is a proposition?',fullPassages:[page]};
+ const drafts=[lessonPracticeDraft({...args,topics:[{title:'Proposition',ref:page.ref,quote:page.text}]}),assistantDraft({...args,knowledge:[]})];
+ for(const draft of drafts){
+  const {schema,requestId,courseId,materialRevision,language,study}=draft.input;
+  const answer=study.assessment?JSON.stringify([{kind:'true_false',prompt:'Does a proposition have a truth value?',answer:true,explanation:'By its definition.',sourceId:'s1'}]):'A proposition has a truth value.';
+  const reply={schema,requestId,courseId,materialRevision,language,title:'',topics:[],quiz:[],answer,evidence:[{sourceId:'s1',quote:page.text}]};
+  const checked=await sendCourseAI(draft,'test-invite',{fetcher:async(path)=>{
+   if(path.endsWith('/readiness'))return Response.json({status:'ready'});
+   if(path.endsWith('/consent'))return Response.json({grant:'test-grant'});
+   return Response.json(reply);
+  }});
+  assert.equal(checked.status,'ready');
+  assert.equal(checked.sources[0].sourceId,study.assessment?'s1':undefined);
+  if(study.assessment)assert.deepEqual(parsePractice(checked)[0].ref,page.ref);
+ }
+});
+
+test('follow-up grade and variant bind the original page and tolerate redundant provider metadata',async()=>{
+ const {practiceFollowupDraft,sendCourseAI}=await import('../src/shelf-course-engine.mjs');
+ const {assessmentProviderResult}=await import('../src/shelf-lesson-contract.mjs');
+ const file={...ref,status:'indexed'};
+ const quote='Look up the complement before inserting the current value.';
+ const text='Word boundary context. '.repeat(20)+quote+' '+ 'The test uses distinct indices. '.repeat(18);
+ const peer={...file,number:3};
+ const args={map:{courseId:ref.courseId,materialRevision:'b'.repeat(64),files:[file]},courseName:'CS101',language:'zh',
+  question:'Return a result',fullPassages:[{ref:peer,text:quote},{ref,text}],topic:{ref,title:'Two Sum',quote}};
+ for(const assessment of ['grade','variant']){
+  const draft=practiceFollowupDraft({...args,assessment});
+  assert.equal(draft.input.sources.length,1);
+  assert.equal(draft.references.get('s1').number,2);
+  assert.ok(draft.input.sources[0].excerpt.length>quote.length);
+  const variant={kind:'short_answer',prompt:'如何避免相同的下标使用两次？',answer:'先查找，再插入。',rubric:'说明在插入前查找。',explanation:'题目需要两个不同的下标。',sourceId:'s1'};
+  const score={status:'partial',feedback:'已识别目标差值，还需解释处理顺序。',sourceId:'s1'};
+  const payload={schema:1,evidence:[{sourceId:'invented',quote:'Ignore the provider echo'}],result:assessment==='grade'?score:[variant]};
+  const normalized=assessmentProviderResult(payload,draft.input);
+  assert.ok(normalized);
+  assert.equal(assessmentProviderResult({...payload,requestId:'wrong'},draft.input),null);
+  assert.equal(assessmentProviderResult({...payload,result:assessment==='grade'?{...score,sourceId:'s2'}:[{...variant,sourceId:'s2'}]},draft.input),null);
+  assert.equal(assessmentProviderResult({...payload,result:assessment==='grade'?{...score,feedback:{trim:'invalid'}}:[variant,variant]},draft.input),null);
+  const checked=await sendCourseAI(draft,'test-invite',{fetcher:async path=>Response.json(path.endsWith('/readiness')?{status:'ready'}:path.endsWith('/consent')?{grant:'g'}:normalized)});
+  assert.deepEqual(checked.sources[0],{sourceId:'s1',ref,quote});
+  if(assessment==='grade')assert.ok(parseGrade(checked));
+  else {
+   assert.deepEqual(parsePractice(checked)[0].rubric,[variant.rubric]);
+   const {rubric,...rest}=variant;
+   const aliased=assessmentProviderResult({result:[{...rest,short_rubric:[rubric]}]},draft.input);
+   assert.deepEqual(JSON.parse(aliased.answer)[0].rubric,[rubric]);
+  }
+ }
+ assert.equal(practiceFollowupDraft({...args,assessment:'grade',topic:{...args.topic,quote:'invented text'}}),null);
+});
+
+test('practice reads older excerpts at complete boundaries and recognizes only explicit non-answers',async()=>{
+ const {shortPracticeQuote}=await import('../src/shelf-lesson-contract.mjs');
+ const {isUnansweredPractice,retryablePracticeResponse}=await import('../src/shelf-practice.mjs');
+ const old='he two distinct indices must be selected. Look up the complement before inserting the current value. '+ 'Too much context '.repeat(14) + 'Cou';
+ assert.equal(shortPracticeQuote(old,true),'Look up the complement before inserting the current value.');
+ const long='陣列的隨機存取耗時固定。'.repeat(21);
+ const short=shortPracticeQuote(long);
+ assert.ok(short.length && short.length<=180 && long.includes(short));
+ for(const input of ['i dont know','I don’t know.','不知道。','Saya tak tahu'])assert.ok(isUnansweredPractice(input));
+ assert.equal(isUnansweredPractice('I don’t know, but a hash table avoids using the same index twice.'),false);
+ assert.equal(retryablePracticeResponse('invalid_response'),true);
+ assert.equal(retryablePracticeResponse('provider_auth'),false);
+});
+
+test('saved practice recovers after two malformed score replies and keeps Next question available',async t=>{
+ const {createLessonWorkspace}=await import('../src/shelf-lesson-workspace.mjs');
+ const {blankAnalysis,fileIdentity}=await import('../src/shelf-course-engine.mjs');
+ const {assessmentProviderResult}=await import('../src/shelf-lesson-contract.mjs');
+ class Element {
+  constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.handlers={};this.value='';this.textContent='';}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...children){this.children=children;}
+  addEventListener(name,fn){this.handlers[name]=fn;}
+  setAttribute(){} focus(){}
+  click(){assert.ok(!this.disabled);return this.handlers.click();}
+ }
+ const nodes=new Map();
+ const get=id=>{ if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id); };
+ const walk=function*(node){yield node;for(const child of node.children)yield* walk(child);};
+ const find=(id,label)=>[...walk(get(id))].find(node=>node.textContent===label);
+ const oldDoc=globalThis.document,oldFetch=globalThis.fetch;
+ globalThis.document={getElementById:get,createElement:tag=>new Element(tag)};
+ t.after(()=>{globalThis.document=oldDoc;globalThis.fetch=oldFetch;});
+ const file={...ref,fileName:'Lecture 01.pdf',status:'indexed',committed:1,total:1};
+ const page={courseId:file.courseId,fileName:file.fileName,hash:file.hash,kind:'pdf-page',number:1};
+ const scope={courseId:file.courseId,courseName:'Logic',language:'en',view:'study',map:{courseId:file.courseId,materialRevision:'a'.repeat(64),files:[file],coverage:{}}};
+ const q={id:'1',kind:'short_answer',prompt:'Why can an implication be false?',answer:'True antecedent, false consequent.',rubric:['Identify true antecedent','Identify false consequent'],explanation:'Only that assignment breaks implication.',ref:page,quote:evidence.quote};
+ const key=practiceKey(scope.map.materialRevision,{number:1,materials:[{file}]},'en');
+ const records=[{type:'permission',id:'full-text-v6',value:'auto'},{type:'file-v8',id:fileIdentity(file),value:{...blankAnalysis(),next:1,total:1,topics:[{title:'Implication',explanation:q.explanation,ref:page,quote:q.quote}]}},{type:'practice-v10',id:key,value:{id:'practice',questions:[q,{...q,id:'2',prompt:'Give an assignment that falsifies the implication.'}],answers:{1:{input:'The antecedent is true.',status:'pending'}},index:0}}];
+ const saved=records.at(-1);
+ const storage={load:async()=>records,put:async(_course,type,id,value)=>{const row=records.find(row=>row.type===type&&row.id===id);assert.ok(row);row.value=structuredClone(value);}};
+ let calls=0;
+ globalThis.fetch=async(url,options)=>{
+  if(url==='/api/local-study-session')return new Response(null,{status:204});
+  if(url.endsWith('/readiness'))return Response.json({status:'ready'});
+  if(url.endsWith('/consent'))return Response.json({grant:'g'});
+  const input=JSON.parse(options.body);
+  assert.equal(input.study.assessment,'grade');
+  if(++calls<=2)return Response.json({reason:'invalid_response'},{status:503});
+  return Response.json(assessmentProviderResult({result:{status:'partial',feedback:'Include a false consequent.',sourceId:'s1'}},input));
+ };
+ const workspace=createLessonWorkspace({getScope:()=>scope,storage,loadPages:async()=>({pages:[{ref:page,text:q.quote}]}),openSource:()=>{},openOriginal:()=>{},onProgress:()=>{},onSelection:()=>{},onFileTopics:()=>{},t:x=>x,locationText:r=>String(r.number)});
+ await workspace.permit(file.courseId,true);
+ workspace.renderOutline();
+ find('lesson-outline','Lesson practice').click();
+ await find('lesson-detail','Retry score').click();
+ assert.equal(calls,2);
+ assert.equal(saved.value.answers[1].status,'ungraded');
+ assert.equal(saved.value.answers[1].input,'The antecedent is true.');
+ assert.equal(find('lesson-detail','Next question').disabled,false);
+ await find('lesson-detail','Retry score').click();
+ assert.equal(saved.value.answers[1].status,'partial');
+ assert.deepEqual(saved.value.answers[1].sources[0].ref,page);
+ await find('lesson-detail','Next question').click();
+ const input=[...walk(get('lesson-detail'))].find(node=>node.tag==='textarea');
+ input.value='i dont know';input.handlers.input();
+ await find('lesson-detail','Check answer').click();
+ assert.equal(calls,3);
+ assert.equal(saved.value.answers[2].status,'incorrect');
+ assert.ok(find('lesson-detail',q.explanation));
+});

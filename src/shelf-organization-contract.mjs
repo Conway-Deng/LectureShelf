@@ -1,5 +1,5 @@
 import { MAX_EXCERPT, MAX_SOURCES, TUTOR_LANGUAGES } from './shelf-tutor-contract.mjs';
-import { ANALYSIS_MAX_SOURCES, isCourseAI, parseLessonIntent } from './shelf-lesson-contract.mjs';
+import { ANALYSIS_MAX_SOURCES, LESSON_PRACTICE_MAX_SOURCES, isCourseAI, parseLessonIntent } from './shelf-lesson-contract.mjs';
 
 export const ORGANIZATION_API = '/api/course-organization';
 export const ORGANIZATION_READINESS_API = ORGANIZATION_API + '/readiness';
@@ -55,17 +55,18 @@ export function hasOrganizationConsent(value) {
 export function parseOrganizationRequest(value) {
   const withStudy = value && Object.hasOwn(value, 'study');
   const study = withStudy ? parseLessonIntent(value.study) : null;
+  const sourceLimit = study?.operation === 'analyze' ? ANALYSIS_MAX_SOURCES : study?.assessment === 'lesson-practice' ? LESSON_PRACTICE_MAX_SOURCES : MAX_SOURCES;
   if (!fields(value, [...binding, 'issuedAt', 'sources', 'consent', ...(withStudy ? ['study'] : [])])
       || (withStudy && !study) || value.schema !== 1
       || !matches(value.requestId, uuid) || !Number.isSafeInteger(value.issuedAt)
       || !matches(value.courseId, /^[a-zA-Z0-9_-]{1,80}$/u) || !matches(value.materialRevision, hash)
       || !TUTOR_LANGUAGES.includes(value.language) || !Array.isArray(value.sources)
-      || !value.sources.length || value.sources.length > (study?.operation === 'analyze' ? ANALYSIS_MAX_SOURCES : MAX_SOURCES) || !hasOrganizationConsent(value)) return null;
+      || !value.sources.length || value.sources.length > sourceLimit || !hasOrganizationConsent(value)) return null;
 
   const sources = [];
   for (const source of value.sources) {
     if (!fields(source, ['id', 'courseId', 'versionHash', 'kind', 'label', 'excerpt'])
-        || !(matches(source.id, sourceId) || (study?.operation === 'analyze' && /^s(?:[1-9]|[1-5][0-9]|6[0-4])$/u.test(source.id))) || sources.some(({ id }) => id === source.id)
+        || !(matches(source.id, sourceId) || (sourceLimit > MAX_SOURCES && /^s[1-9][0-9]?$/u.test(source.id) && Number(source.id.slice(1)) <= sourceLimit)) || sources.some(({ id }) => id === source.id)
         || source.courseId !== value.courseId || !matches(source.versionHash, hash)
         || !kinds.includes(source.kind) || !boundedText(source.excerpt, isCourseAI(study) ? 1800 : MAX_EXCERPT)
         || (source.label !== null && !containsSourceLabel(source))) return null;

@@ -1,4 +1,6 @@
 const copy = {
+  'Practice samples the lesson’s core concepts. New examples stay within those concepts.': ['Latihan memilih konsep teras pelajaran. Contoh baharu kekal dalam skop konsep tersebut.', '练习从本课核心知识点中抽题。新例题也会限定在这些知识点的范围内。'],
+  'No verified core-concept excerpts were found for this practice. Finish analyzing the lesson or choose a different concept.': ['Tiada petikan konsep teras yang dapat disahkan. Selesaikan analisis pelajaran atau pilih konsep lain.', '没有找到可核验的核心知识点原文。请先完成本课分析，或换一个知识点。'],
   '{correct}/{total} graded answers correct': ['{correct}/{total} jawapan yang dinilai betul', '已评分答案中答对 {correct}/{total} 题'],
   'Try a similar question': ['Cuba soalan yang serupa', '做一道同类题'],
   'Could not generate a verified variant. Retry.': ['Soalan variasi tidak dapat disahkan. Cuba lagi.', '未能生成可核验的变式题，请重试。'],
@@ -449,6 +451,14 @@ Object.assign(copy, {
   "Could not verify the score. Retry.": [
     "Gagal mengesahkan markah. Cuba lagi.",
     "无法验证评分，请重试。"
+  ],
+  "Scoring could not be verified. Your answer was saved. Retry scoring or continue.": [
+    "Pemarkahan tidak dapat disahkan. Jawapan anda telah disimpan. Cuba lagi atau teruskan.",
+    "暂时无法核验评分。答案已保存，可以重新评分或继续做题。"
+  ],
+  "Not graded": [
+    "Belum dinilai",
+    "尚未评分"
   ],
   "Practice complete": [
     "Latihan selesai",
