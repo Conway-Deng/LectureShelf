@@ -1,5 +1,5 @@
 import { parseOrganizationResult, resolveDeclaredTitle } from '../src/shelf-organization-contract.mjs';
-import { assessmentProviderResult, compactAnalysisResult, isCourseAI, lessonProviderResult } from '../src/shelf-lesson-contract.mjs';
+import { assessmentProviderResult, assistantLanguageMatches, compactAnalysisResult, isCourseAI, lessonProviderResult } from '../src/shelf-lesson-contract.mjs';
 import { readBoundedJson } from './bounded-json.mjs';
 import { ILMU_URL } from './ilmu-mock.mjs';
 
@@ -44,7 +44,7 @@ export async function runOrganization(prepared, input, key, transport = (url, in
     }
     const wire = await readBoundedJson(response, modern ? 65536 : MAX_RESPONSE_BYTES, controller.signal);
     const choice = wire?.choices?.[0];
-    if ((input.study?.operation === 'analyze' || input.study?.assessment) && choice?.finish_reason === 'length') return {reason:'response_truncated'};
+    if (modern && choice?.finish_reason === 'length') return {reason:'response_truncated'};
     const message = choice?.message;
     if (wire?.object !== 'chat.completion' || wire.model !== prepared.model || !Array.isArray(wire.choices)
         || wire.choices.length !== 1 || choice?.index !== 0 || choice.finish_reason !== 'stop'
@@ -56,7 +56,10 @@ export async function runOrganization(prepared, input, key, transport = (url, in
       const content = JSON.parse(raw);
       if (input.study) {
         const studied = input.study.assessment ? assessmentProviderResult(content,input) : compactAnalysisResult(content, input) || lessonProviderResult(content, input);
-        return studied ? { result: studied, tokens: measuredTokens(wire.usage, prepared.inputTokens, prepared.outputTokens ?? MAX_OUTPUT_TOKENS) } : { reason: 'invalid_response' };
+        if (!studied) return {reason:'invalid_response'};
+        const tokens=measuredTokens(wire.usage,prepared.inputTokens,prepared.outputTokens??MAX_OUTPUT_TOKENS);
+        if (input.study.operation==='assistant' && !input.study.assessment && !assistantLanguageMatches(studied.answer,input.language)) return {reason:'response_language',tokens};
+        return {result:studied,tokens};
       }
       if (typeof content?.suggestedTitle === 'string') {
         const title = resolveDeclaredTitle(content.suggestedTitle, input.sources);

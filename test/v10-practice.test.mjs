@@ -335,6 +335,43 @@ test('practice reads older excerpts at complete boundaries and recognizes only e
  assert.equal(retryablePracticeResponse('provider_auth'),false);
 });
 
+test('assistant identifies mixed Chinese questions and rejects wrong-language prose or unknown source IDs',async()=>{
+ const {assistantDraft,answerLanguage}=await import('../src/shelf-course-engine.mjs');
+ const {prepareOrganization,runOrganization}=await import('../worker/ilmu-organization.mjs');
+ const {assistantLanguageMatches}=await import('../src/shelf-lesson-contract.mjs');
+ const question='为什么 two sum can find the pair in linear time，能说一下吗？';
+ assert.equal(answerLanguage(question,'en'),'zh');
+ assert.equal(answerLanguage('英文回答：为什么需要补数？','zh'),'en');
+ assert.equal(answerLanguage('为什么它用英文回答？','en'),'zh');
+ assert.equal(answerLanguage('What does `请用中文回答` mean?','ms'),'en');
+ assert.equal(answerLanguage('Apakah maksud ini?','en'),'ms');
+ assert.equal(assistantLanguageMatches('O(n)', 'zh'),true);
+ assert.equal(assistantLanguageMatches('The complement is the target minus the current value.', 'zh'),false);
+ assert.equal(assistantLanguageMatches('Yes.', 'zh'),false);
+ assert.equal(assistantLanguageMatches('反向推导会失败，因为前提不同。', 'en'),false);
+ assert.equal(assistantLanguageMatches('Pelengkap ialah sasaran tolak nilai semasa.', 'ms'),true);
+ const draft=assistantDraft({map:{courseId:ref.courseId,materialRevision:'b'.repeat(64),files:[{...ref,status:'indexed'}]},courseName:'Logic',language:'en',
+  question,fullPassages:[{ref,text:evidence.quote}]});
+ assert.equal(draft.input.language,'zh');
+ const prepared=prepareOrganization(draft.input);
+ assert.match(JSON.parse(prepared.body).messages[0].content,/Simplified Chinese/);
+ const simulate=(content,finish_reason='stop')=>runOrganization(prepared,draft.input,'fixture-token-value',async()=>Response.json({
+  object:'chat.completion',model:prepared.model,choices:[{index:0,finish_reason,message:{role:'assistant',content:JSON.stringify(content)}}],
+ }));
+ const good={answer:'因为哈希表能在平均常数时间查找补数，所以一次遍历即可。',sourceIds:['s1']};
+ const accepted=await simulate(good);
+ assert.equal(accepted.result.answer,good.answer);
+ assert.deepEqual(accepted.result.evidence,[{sourceId:'s1',quote:evidence.quote}]);
+ assert.equal((await simulate({...good,answer:'The hash map checks each complement during one pass.'})).reason,'response_language');
+ assert.equal((await simulate({...good,sourceIds:['made-up-id']})).reason,'invalid_response');
+ assert.deepEqual((await simulate({...good,sourceIds:[]})).result.evidence,[]);
+ assert.equal((await simulate(good,'length')).reason,'response_truncated');
+ const {lessonProviderResult}=await import('../src/shelf-lesson-contract.mjs');
+ const relevant='Look up the complement before inserting the current value.';
+ const lecture={...draft.input,sources:[{...draft.input.sources[0],excerpt:`CS101 | Lab 01: Hashing & Two-Sum Practice\n${relevant}\n${'Additional notes. '.repeat(12)}`}]};
+ assert.equal(lessonProviderResult({...good,answer:'查找 complement 后才能插入当前值。'},lecture).evidence[0].quote,relevant);
+});
+
 test('saved practice recovers after two malformed score replies and keeps Next question available',async t=>{
  const {createLessonWorkspace}=await import('../src/shelf-lesson-workspace.mjs');
  const {blankAnalysis,fileIdentity}=await import('../src/shelf-course-engine.mjs');
@@ -359,15 +396,24 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  const scope={courseId:file.courseId,courseName:'Logic',language:'en',view:'study',map:{courseId:file.courseId,materialRevision:'a'.repeat(64),files:[file],coverage:{}}};
  const q={id:'1',kind:'short_answer',prompt:'Why can an implication be false?',answer:'True antecedent, false consequent.',rubric:['Identify true antecedent','Identify false consequent'],explanation:'Only that assignment breaks implication.',ref:page,quote:evidence.quote};
  const key=practiceKey(scope.map.materialRevision,{number:1,materials:[{file}]},'en');
- const records=[{type:'permission',id:'full-text-v6',value:'auto'},{type:'file-v8',id:fileIdentity(file),value:{...blankAnalysis(),next:1,total:1,topics:[{title:'Implication',explanation:q.explanation,ref:page,quote:q.quote}]}},{type:'practice-v10',id:key,value:{id:'practice',questions:[q,{...q,id:'2',prompt:'Give an assignment that falsifies the implication.'}],answers:{1:{input:'The antecedent is true.',status:'pending'}},index:0}}];
+ const chat={type:'chat',id:'default',value:[]};
+ const records=[{type:'permission',id:'full-text-v6',value:'auto'},{type:'file-v8',id:fileIdentity(file),value:{...blankAnalysis(),next:1,total:1,topics:[{title:'Implication',explanation:q.explanation,ref:page,quote:q.quote}]}},chat,{type:'practice-v10',id:key,value:{id:'practice',questions:[q,{...q,id:'2',prompt:'Give an assignment that falsifies the implication.'}],answers:{1:{input:'The antecedent is true.',status:'pending'}},index:0}}];
  const saved=records.at(-1);
  const storage={load:async()=>records,put:async(_course,type,id,value)=>{const row=records.find(row=>row.type===type&&row.id===id);assert.ok(row);row.value=structuredClone(value);}};
- let calls=0,variantCalls=0;
+ let calls=0,variantCalls=0,chatCalls=0;
  globalThis.fetch=async(url,options)=>{
   if(url==='/api/local-study-session')return new Response(null,{status:204});
   if(url.endsWith('/readiness'))return Response.json({status:'ready'});
   if(url.endsWith('/consent'))return Response.json({grant:'g'});
   const input=JSON.parse(options.body);
+  if(!input.study.assessment){
+   assert.equal(input.language,'zh');
+   assert.equal(input.study.question,'我是不是把两个命题写反了？');
+   assert.equal(input.study.topic,saved.value.questions[1].prompt);
+   if(++chatCalls===1)return Response.json({reason:'response_language'},{status:503});
+   const {lessonProviderResult}=await import('../src/shelf-lesson-contract.mjs');
+   return Response.json(lessonProviderResult({answer:'请先区分前件和后件。',sourceIds:['s1']},input));
+  }
   if(input.study.assessment==='variant'){
    const duplicate='Give an assignment that falsifies the implication.';
    const prompt=++variantCalls===1?duplicate:'Does a false antecedent ever make implication false?';
@@ -396,9 +442,25 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  assert.equal(calls,3);
  assert.equal(saved.value.answers[2].status,'incorrect');
  assert.ok(find('lesson-detail',q.explanation));
+ find('lesson-detail','Discuss my reasoning with AI').click();
+ assert.equal(get('lesson-bot').open,true);
+ assert.equal(get('lesson-bot-question').value,'');
+ assert.match(get('lesson-bot-question').placeholder,/Where did I go wrong/);
+ assert.equal(chatCalls,0);
+ get('lesson-bot-question').value='我是不是把两个命题写反了？';
+ await get('lesson-bot-form').handlers.submit({preventDefault(){}});
+ assert.equal(chatCalls,2);
+ assert.equal(chat.value.length,1);
+ assert.equal(chat.value[0].question,'我是不是把两个命题写反了？');
+ assert.equal(chat.value[0].answer,'请先区分前件和后件。');
+ assert.deepEqual(chat.value[0].sources[0].ref,page);
  await find('lesson-detail','Try a similar question').click();
  assert.equal(variantCalls,2);
  assert.equal(saved.value.questions.length,3);
  assert.equal(saved.value.questions.at(-1).variantOf,'2');
  assert.equal(saved.value.questions.at(-1).answer,false);
+ assert.equal(saved.value.index,1);
+ assert.ok(find('lesson-detail','A similar question was added to the end.'));
+ await find('lesson-detail','Next question').click();
+ assert.equal(saved.value.index,2);
 });

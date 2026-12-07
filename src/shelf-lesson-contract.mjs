@@ -189,6 +189,22 @@ export function compactAnalysisResult(value, input) {
   return parseLessonResult(result,input);
 }
 
+function assistantSourceQuote(excerpt, question, answer) {
+  const terms = text=>new Set(text.normalize('NFKC').toLowerCase().match(/[a-z][a-z0-9_]{2,}|\p{Script=Han}{2}/gu)??[]);
+  const questionTerms=terms(question), answerTerms=terms(answer);
+  const lines=excerpt.match(/[^\r\n]+(?:\r?\n|$)/gu)??[];
+  const continued=lines.slice(0,-1).flatMap((line,i)=>!/[.!?。！？]$/u.test(line.trim())&&/[.!?。！？]$/u.test(lines[i+1].trim())?[line+lines[i+1]]:[]);
+  const candidates=[...Array.from(quoteSentences.segment(excerpt),item=>item.segment),...lines,...continued]
+    .map(text=>text.trim()).filter(text=>text.length>=24 && text.length<=180 && excerpt.includes(text)
+      && !isAdministrativeTopic(text) && !/^(?:[\w-]+\s*\|\s*)?(?:lecture|lab|lesson|exercise)\s+\d+\b/iu.test(text));
+  let quote=shortPracticeQuote(excerpt),best=0;
+  for(const candidate of candidates){
+    const score=[...terms(candidate)].reduce((sum,term)=>sum+(questionTerms.has(term)?1:0)+(answerTerms.has(term)?3:0),0);
+    if(score>best || (score>0 && score===best && candidate.length<quote.length)){quote=candidate;best=score;}
+  }
+  return quote;
+}
+
 export function lessonProviderResult(value, input) {
   if (!value || Array.isArray(value) || typeof value !== 'object') return null;
   const { study: echoedIntent, lessons: redundantList, ...content } = value;
@@ -223,6 +239,17 @@ export function lessonProviderResult(value, input) {
     if (!Object.hasOwn(content, 'title')) content.title = '';
     if (!Object.hasOwn(content, 'topics')) content.topics = [];
     if (!Object.hasOwn(content, 'quiz')) content.quiz = [];
+    if (Object.hasOwn(content,'sourceIds')) {
+      const ids = typeof content.sourceIds === 'string' ? [content.sourceIds] : content.sourceIds;
+      if (!validText(content.answer,5000)||!Array.isArray(ids) || ids.length > 12 || !ids.every(id=>typeof id==='string')) return null;
+      const wanted = new Set(ids.map(id=>id.trim()));
+      const citations = input.sources.filter(source=>wanted.has(source.id)).slice(0,4)
+        .map(source=>({sourceId:source.id,quote:assistantSourceQuote(source.excerpt,input.study.question,content.answer)})).filter(citation=>citation.quote);
+      if (ids.length && !citations.length) return null;
+      content.evidence = citations;
+      delete content.sourceIds;
+      return parseLessonResult(content,input);
+    }
     const rawEvidence = Array.isArray(content.evidence) ? content.evidence
       : (content.evidence && typeof content.evidence === 'object' ? [content.evidence] : []);
     const verified = [];
@@ -241,6 +268,17 @@ export function lessonProviderResult(value, input) {
     content.evidence = verified;
   }
   return parseLessonResult(content, input);
+}
+
+export function assistantLanguageMatches(answer, language) {
+  const prose = answer.replace(/```[\s\S]*?```|`[^`]*`|https?:\/\/\S+/gu,' ');
+  const han = (prose.match(/\p{Script=Han}/gu) ?? []).length;
+  const words = prose.match(/\p{Script=Latin}+/gu) ?? [];
+  const english = new Set(words.map(word=>word.toLowerCase()).filter(word=>/^(?:the|this|because|when|why|which|you|are|can|is|with|and|it|yes|no|correct|incorrect|depends|true|false)$/u.test(word))).size;
+  const malay = new Set(words.map(word=>word.toLowerCase()).filter(word=>/^(?:ialah|adalah|kerana|apabila|bahawa|yang|untuk|dengan|boleh|anda|dan|ini|itu|tidak)$/u.test(word))).size;
+  if (language === 'zh') return han >= Math.max(2,Math.ceil(words.length/8)) || (words.length<5 && english===0 && malay===0);
+  if (han>=4 && han>=words.length) return false;
+  return language==='ms' ? english<4 || malay>0 : malay<4 || english>0;
 }
 
 function assessmentEnvelope(value, input) {

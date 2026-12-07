@@ -496,9 +496,21 @@ Object.assign(copy, {
     "Cuba pemarkahan lagi",
     "重新评分"
   ],
-  "Why did you choose this answer?": [
-    "Mengapa anda memilih jawapan ini?",
-    "为什么选择这个答案？"
+  "For example: I tried solving it this way. Where did I go wrong?": [
+    "Contohnya: Saya cuba menyelesaikannya begini. Di manakah silap saya?",
+    "例如：我是这样想的，哪一步有问题？"
+  ],
+  "A similar question was added to the end.": [
+    "Soalan serupa telah ditambah pada akhir latihan.",
+    "已在本课练习末尾添加一道同类题。"
+  ],
+  "The assistant replied in a different language. Please try again.": [
+    "Pembantu menjawab dalam bahasa lain. Sila cuba lagi.",
+    "助手回复的语言与提问不一致，请重试。"
+  ],
+  "The assistant’s reply could not be verified. Your question is saved.": [
+    "Jawapan pembantu tidak dapat disahkan. Soalan anda telah disimpan.",
+    "暂未能核验助手的回复。你的问题已保存。"
   ],
   "Discuss my reasoning with AI": [
     "Bincang alasan saya dengan AI",

@@ -55,16 +55,12 @@ export function analysisDraft(file, revision, language, chunks, cursor = 0, maxS
 }
 
 export function answerLanguage(question, preference = 'en') {
-  const explicit = question.match(/(?:answer|reply|respond|explain)\s+(?:me\s+)?in\s+(Chinese|English|Malay|Bahasa Melayu)\b|(?:用|请用)(中文|英文|英语|马来语|马来文)(?:回答|解释|回复)?|(?:jawab|terangkan)\s+dalam\s+(bahasa\s+melayu|bahasa\s+inggeris|bahasa\s+cina)/iu)?.slice(1).find(Boolean);
-  if (explicit) return /chinese|中文|cina/iu.test(explicit) ? 'zh' : /malay|melayu|马来/iu.test(explicit) ? 'ms' : 'en';
   const plain = question.replace(/```[\s\S]*?```|`[^`]*`|https?:\/\/\S+/gu, ' ');
+  const explicit = plain.match(/(?:answer|reply|respond|explain)\s+(?:me\s+)?in\s+(Chinese|English|Malay|Bahasa Melayu)\b|(?:请\s*用\s*|(?:^|[\s，。；！？：,:])(?:用\s*)?)(中文|英文|英语|马来语|马来文)\s*(?:回答|解释|回复|作答)|(?:jawab|terangkan)\s+dalam\s+(bahasa\s+melayu|bahasa\s+inggeris|bahasa\s+cina)/iu)?.slice(1).find(Boolean);
+  if (explicit) return /chinese|中文|cina/iu.test(explicit) ? 'zh' : /malay|melayu|马来/iu.test(explicit) ? 'ms' : 'en';
   const han = (plain.match(/\p{Script=Han}/gu) || []).length;
   const words = plain.match(/[a-z]+/giu) || [];
-  if (han) {
-    // English technical names in Chinese questions are not a separate language.
-    const englishGrammar = /\b(?:what|why|how|please|could|would|does|is|are|explain|show|tell|give|the|and)\b/iu.test(plain);
-    return englishGrammar && words.length >= 5 && han >= 3 ? preference : 'zh';
-  }
+  if (han >= 2 || (han && words.length < 2)) return 'zh';
   if (words.length) {
     const malay = words.filter(w => /^(?:apa|apakah|bagaimana|mengapa|kenapa|boleh|tolong|jelaskan|terangkan|maksud|yang|dan|untuk|dengan|ialah|adalah|saya|ini|itu|dalam|cara|contoh|berikan|sebutkan)$/iu.test(w)).length;
     const english = words.filter(w => /^(?:what|why|how|please|could|would|does|is|are|the|and|explain|give|show|can|me|this|which|of|to)$/iu.test(w)).length;
@@ -172,11 +168,12 @@ export function retrieval(map, question, history = [], topic = null, file = null
   return { chunks: result, knowledge: clip([focused,...rankedKnowledge.filter(k => k.rank > 0).slice(0,5).map(k => `${k.title}: ${k.explanation}`)].filter(Boolean).join('\n'), 1600) };
 }
 
-export function assistantDraft({ map, courseName, language, question, history = [], topic, file, knowledge, fullPassages, scopeFile = false, page = null, assessment }) {
+export function assistantDraft({ map, courseName, language, question, history = [], topic, file, knowledge, fullPassages, scopeFile = false, page = null, assessment, compact = false }) {
   const result = retrieval(map, question, history, topic, file, knowledge, fullPassages, scopeFile, page, assessment);
-  const previous = history.filter(x => x.status === 'complete' && x.answer).slice(-4)
+  const previous = history.filter(x => x.status === 'complete' && x.answer).slice(compact?-1:-4)
     .map(x => ({ question: clip(x.question,300), answer: clip(x.answer,500) }));
   return draftFromChunks({ courseId: map.courseId, revision: map.materialRevision, language: answerLanguage(question, language), chunks: result.chunks,
+    maxSources:compact?2:4,
     study: { operation: 'assistant', material: clip(scopeFile && file ? `${courseName} · ${file.fileName}${page ? ' · location '+page : ''}` : courseName,130) || 'Course', topic: clip(topic?.title,90), question: clip(question,1200),
       ...(assessment && { assessment }), ...(previous.length && { history: previous }), ...(result.knowledge && { knowledge: result.knowledge }) } });
 }
