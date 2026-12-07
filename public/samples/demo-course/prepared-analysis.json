@@ -1,0 +1,612 @@
+{
+  "502d6169df1304f01129319488c7433eb0daf80a5c009ff4c78b7d7305aa8697": [
+    {
+      "title": "Hash Map One-Pass Two-Sum",
+      "explanation": "Store seen values in a dict; for each x, compute complement = target - x and check seen before inserting x. This yields O(n) average time and O(n) space instead of O(n^2) brute force.",
+      "translations": {
+        "en": {
+          "title": "Hash Map One-Pass Two-Sum",
+          "explanation": "Store seen values in a dict; for each x, compute complement = target - x and check seen before inserting x. This yields O(n) average time and O(n) space instead of O(n^2) brute force."
+        },
+        "zh": {
+          "title": "哈希表一趟解两数之和",
+          "explanation": "用字典记录已见值；对每个 x 计算 complement = target - x，在插入 x 之前先查 seen。这样平均时间 O(n)、空间 O(n)，优于 O(n^2) 暴力枚举。"
+        },
+        "ms": {
+          "title": "Two-Sum Satu Laluan dengan Hash Map",
+          "explanation": "Simpan nilai yang sudah dilihat dalam dict; untuk setiap x, kira complement = target - x dan semak seen sebelum memasukkan x. Ini memberi masa purata O(n) dan ruang O(n), bukan O(n^2)."
+        }
+      },
+      "quote": "comp = target - x",
+      "page": 1
+    },
+    {
+      "title": "Check Complement Before Inserting",
+      "explanation": "Look up the complement in the seen map before inserting nums[i], so an element is never paired with itself (e.g. target = 6 when nums[i] = 3).",
+      "translations": {
+        "en": {
+          "title": "Check Complement Before Inserting",
+          "explanation": "Look up the complement in the seen map before inserting nums[i], so an element is never paired with itself (e.g. target = 6 when nums[i] = 3)."
+        },
+        "zh": {
+          "title": "先查补数再插入自身",
+          "explanation": "在把 nums[i] 插入 seen 之前先查补数，避免同一元素与自己配对（例如 target = 6 而 nums[i] = 3）。"
+        },
+        "ms": {
+          "title": "Semak Komplement Sebelum Memasukkan",
+          "explanation": "Cari komplement dalam peta seen sebelum memasukkan nums[i], supaya elemen yang sama tidak dipasangkan dengan dirinya sendiri (cth. target = 6 apabila nums[i] = 3)."
+        }
+      },
+      "quote": "check if complement is already in seen BEFORE inserting nums[i]",
+      "page": 1
+    },
+    {
+      "title": "Linear Probing Collision Trace",
+      "explanation": "With open addressing and h(k) = k mod 10 on m = 10, keys 12, 22, 32, 42 all hash to 2 and probe forward: 12→slot 2, 22→3, 32→4, 42→5, each scanning past occupied slots.",
+      "translations": {
+        "en": {
+          "title": "Linear Probing Collision Trace",
+          "explanation": "With open addressing and h(k) = k mod 10 on m = 10, keys 12, 22, 32, 42 all hash to 2 and probe forward: 12→slot 2, 22→3, 32→4, 42→5, each scanning past occupied slots."
+        },
+        "zh": {
+          "title": "线性探测冲突追踪",
+          "explanation": "使用开放寻址、m = 10、h(k) = k mod 10 时，12、22、32、42 都散列到 2 并向后探测：12→槽2，22→3，32→4，42→5，依次跳过被占槽位。"
+        },
+        "ms": {
+          "title": "Jejak Perlanggaran Linear Probing",
+          "explanation": "Dengan open addressing, m = 10 dan h(k) = k mod 10, kunci 12, 22, 32, 42 semuanya terhash ke 2 dan diteruskan ke hadapan: 12→slot 2, 22→3, 32→4, 42→5, melepasi slot yang penuh."
+        }
+      },
+      "quote": "open addressing with linear probing and\nhash function h(k) = k mod 10",
+      "page": 2
+    },
+    {
+      "title": "Tombstones in Deletion",
+      "explanation": "Deleting key 22 from slot 3 without leaving a tombstone makes searching for key 42 stop at the empty slot 3 and falsely report 42 as missing; a tombstone keeps probe chains intact.",
+      "translations": {
+        "en": {
+          "title": "Tombstones in Deletion",
+          "explanation": "Deleting key 22 from slot 3 without leaving a tombstone makes searching for key 42 stop at the empty slot 3 and falsely report 42 as missing; a tombstone keeps probe chains intact."
+        },
+        "zh": {
+          "title": "删除与墓碑标记",
+          "explanation": "若删除槽3中的键22却不留墓碑，查找键42会在空槽3停止，误报42不存在；墓碑可保持探测链完整。"
+        },
+        "ms": {
+          "title": "Tombstone Semaka Padaman",
+          "explanation": "Jika kunci 22 di slot 3 dipadam tanpa meninggalkan tombstone, carian kunci 42 berhenti di slot 3 kosong dan salah melaporkan 42 tiada; tombstone mengekalkan rantaian pemeriksaan."
+        }
+      },
+      "quote": "searching for key 42 stops at empty Slot 3 and falsely reports 42 as missing",
+      "page": 2
+    },
+    {
+      "title": "Resizing at Load Factor 0.75",
+      "explanation": "When the load factor reaches 0.75 (8 keys in a size-10 table), double the table capacity to m = 20 to keep probing chains short.",
+      "translations": {
+        "en": {
+          "title": "Resizing at Load Factor 0.75",
+          "explanation": "When the load factor reaches 0.75 (8 keys in a size-10 table), double the table capacity to m = 20 to keep probing chains short."
+        },
+        "zh": {
+          "title": "负载因子达到0.75时扩容",
+          "explanation": "当负载因子达到 0.75（大小为10的表中含8个键）时，把表容量扩大一倍至 m = 20，以保持探测链较短。"
+        },
+        "ms": {
+          "title": "Saiz Semula pada Load Factor 0.75",
+          "explanation": "Apabila load factor mencapai 0.75 (8 kunci dalam jadual saiz 10), gandakan kapasiti jadual kepada m = 20 untuk mengekalkan rantaian pemeriksaan pendek."
+        }
+      },
+      "quote": "Wait until load factor reaches 0.75 (8 keys in size 10), then double table capacity to m = 20.",
+      "page": 2
+    },
+    {
+      "title": "Brute Force Two-Sum Complexity",
+      "explanation": "Checking all pairs (i < j) with nums[i] + nums[j] == target takes O(n^2) time and O(1) extra space, serving as the baseline the hash map approach improves upon.",
+      "translations": {
+        "en": {
+          "title": "Brute Force Two-Sum Complexity",
+          "explanation": "Checking all pairs (i < j) with nums[i] + nums[j] == target takes O(n^2) time and O(1) extra space, serving as the baseline the hash map approach improves upon."
+        },
+        "zh": {
+          "title": "两数之和暴力法复杂度",
+          "explanation": "枚举所有数对 (i < j) 判断 nums[i] + nums[j] == target，时间为 O(n^2)、额外空间 O(1)，是哈希表方案所改进的基线。"
+        },
+        "ms": {
+          "title": "Kerumitan Two-Sum Brute Force",
+          "explanation": "M semak semua pasangan (i < j) untuk nums[i] + nums[j] == target mengambil masa O(n^2) dan ruang tambahan O(1), menjadi asas yang dipertingkat oleh pendekatan hash map."
+        }
+      },
+      "quote": "Time complexity is O(n^2), extra space is O(1)",
+      "page": 1
+    }
+  ],
+  "befaa7582b00bf19ed82ad21962ff3d7dfde868ad99f89528b0fd3b05254e70b": [
+    {
+      "title": "Big-O Notation",
+      "explanation": "f(n) = O(g(n)) if constants c > 0 and n0 >= 1 exist with 0 <= f(n) <= c * g(n) for all n >= n0; constant factors and lower-order terms are dropped.",
+      "translations": {
+        "en": {
+          "title": "Big-O Notation",
+          "explanation": "f(n) = O(g(n)) if constants c > 0 and n0 >= 1 exist with 0 <= f(n) <= c * g(n) for all n >= n0; constant factors and lower-order terms are dropped."
+        },
+        "zh": {
+          "title": "大O表示法",
+          "explanation": "若存在常数 c>0 与 n0>=1，使得对所有 n>=n0 有 0 <= f(n) <= c*g(n)，则 f(n)=O(g(n))；忽略常数因子与低阶项。"
+        },
+        "ms": {
+          "title": "Notasi Big-O",
+          "explanation": "f(n) = O(g(n)) jika wujud pemalar c > 0 dan n0 >= 1 dengan 0 <= f(n) <= c * g(n) bagi semua n >= n0; faktor malar dan sebutan rendah dibuang."
+        }
+      },
+      "quote": "0 <= f(n) <= c * g(n) for all n >= n0",
+      "page": 1
+    },
+    {
+      "title": "Common Time Complexity Classes",
+      "explanation": "Ordered fastest to slowest: O(1) array index lookup, O(log n) binary search, O(n) linear scan, O(n log n) merge/heap sort, O(n^2) nested pairwise loops. E.g. 3n^2 + 12n + 50 simplifies to O(n^2).",
+      "translations": {
+        "en": {
+          "title": "Common Time Complexity Classes",
+          "explanation": "Ordered fastest to slowest: O(1) array index lookup, O(log n) binary search, O(n) linear scan, O(n log n) merge/heap sort, O(n^2) nested pairwise loops. E.g. 3n^2 + 12n + 50 simplifies to O(n^2)."
+        },
+        "zh": {
+          "title": "常见时间复杂度等级",
+          "explanation": "由快到慢：O(1) 数组下标访问、O(log n) 二分查找、O(n) 线性扫描、O(n log n) 归并/堆排序、O(n^2) 嵌套双循环。如 3n^2+12n+50 化简为 O(n^2)。"
+        },
+        "ms": {
+          "title": "Kelas Kompleksitas Masa Umum",
+          "explanation": "Dari pantas ke perlahan: O(1) akses indeks, O(log n) carian binari, O(n) imbasan linear, O(n log n) merge/heap sort, O(n^2) gelung bersarang. Contoh 3n^2 + 12n + 50 menjadi O(n^2)."
+        }
+      },
+      "quote": "3n^2 + 12n + 50 simplifies to O(n^2)",
+      "page": 1
+    },
+    {
+      "title": "Static vs Dynamic Arrays",
+      "explanation": "Static arrays store elements contiguously, giving O(1) random access via base_address + i * element_size; middle insert/delete shifts items and costs O(n).",
+      "translations": {
+        "en": {
+          "title": "Static vs Dynamic Arrays",
+          "explanation": "Static arrays store elements contiguously, giving O(1) random access via base_address + i * element_size; middle insert/delete shifts items and costs O(n)."
+        },
+        "zh": {
+          "title": "静态数组与动态数组",
+          "explanation": "静态数组连续存储元素，通过 base_address + i * element_size 实现 O(1) 随机访问；中部插入/删除需移动元素，代价为 O(n)。"
+        },
+        "ms": {
+          "title": "Array Statik vs Dinamik",
+          "explanation": "Array statik menyimpan elemen secara bersebelahan, memberi akses rawak O(1) melalui base_address + i * element_size; sisip/padam di tengah menggeser elemen berkos O(n)."
+        }
+      },
+      "quote": "base_address + i * element_size",
+      "page": 2
+    },
+    {
+      "title": "Dynamic Array Resizing & Amortized Cost",
+      "explanation": "Doubling capacity when full costs O(n) per resize but happens exponentially rarely, so append is O(1) amortized. Growing by a fixed constant (+10 slots) instead causes O(n^2) total cost over n appends.",
+      "translations": {
+        "en": {
+          "title": "Dynamic Array Resizing & Amortized Cost",
+          "explanation": "Doubling capacity when full costs O(n) per resize but happens exponentially rarely, so append is O(1) amortized. Growing by a fixed constant (+10 slots) instead causes O(n^2) total cost over n appends."
+        },
+        "zh": {
+          "title": "动态数组扩容与摊还代价",
+          "explanation": "满时容量翻倍，每次扩容 O(n) 但极少发生，因此追加为 O(1) 摊还时间；若只按固定常量(+10)增长，n 次追加总代价为 O(n^2)。"
+        },
+        "ms": {
+          "title": "Pengubsaizan Array Dinamik & Kos Amortized",
+          "explanation": "Menggandakan kapasiti apabila penuh berkos O(n) tetapi jarang berlaku, jadi append ialah O(1) amortized. Pertumbuhan tetap (+10 slot) menghasilkan kos keseluruhan O(n^2) untuk n append."
+        }
+      },
+      "quote": "appending to the end costs O(1) amortized time",
+      "page": 2
+    },
+    {
+      "title": "Hash Tables, Load Factor & Collisions",
+      "explanation": "Keys map to bucket h(k) mod m; two distinct keys sharing a bucket is a collision. Load factor alpha = n / m; tables rehash into a 2x larger array when alpha exceeds 0.75, giving O(1) expected operations.",
+      "translations": {
+        "en": {
+          "title": "Hash Tables, Load Factor & Collisions",
+          "explanation": "Keys map to bucket h(k) mod m; two distinct keys sharing a bucket is a collision. Load factor alpha = n / m; tables rehash into a 2x larger array when alpha exceeds 0.75, giving O(1) expected operations."
+        },
+        "zh": {
+          "title": "哈希表、负载因子与冲突",
+          "explanation": "键映射到桶 h(k) mod m；两个不同键映射到同一桶即冲突。负载因子 alpha = n/m；当 alpha 超过 0.75 时扩容为 2 倍数组，平均操作为 O(1)。"
+        },
+        "ms": {
+          "title": "Jadual Hash, Faktor Beban & Pelanggaran",
+          "explanation": "Kunci dipetakan ke baldi h(k) mod m; dua kunci berbeza ke baldi sama ialah pelanggaran. Faktor beban alpha = n/m; rehash ke array 2x apabila alpha melebihi 0.75, operasi purata O(1)."
+        }
+      },
+      "quote": "alpha = n / m",
+      "page": 3
+    },
+    {
+      "title": "Collision Resolution: Chaining vs Linear Probing",
+      "explanation": "Separate chaining stores a linked list per bucket; open addressing with linear probing probes (h(k) + i) mod m until an empty slot is found. With uniform hashing and alpha <= 0.75, lookup/insert/delete are O(1) expected.",
+      "translations": {
+        "en": {
+          "title": "Collision Resolution: Chaining vs Linear Probing",
+          "explanation": "Separate chaining stores a linked list per bucket; open addressing with linear probing probes (h(k) + i) mod m until an empty slot is found. With uniform hashing and alpha <= 0.75, lookup/insert/delete are O(1) expected."
+        },
+        "zh": {
+          "title": "冲突解决：链地址法与线性探测",
+          "explanation": "链地址法在每个桶中保存链表；开放寻址用线性探测 (h(k) + i) mod m 直到找到空槽。在均匀哈希且 alpha <= 0.75 时，查找/插入/删除期望为 O(1)。"
+        },
+        "ms": {
+          "title": "Penyelesaian Pelanggaran: Chaining vs Linear Probing",
+          "explanation": "Separate chaining menyimpan senarai berpaut per baldi; open addressing dengan linear probing mencuba (h(k) + i) mod m sehingga slot kosong dijumpai. Dengan alpha <= 0.75, operasi dijangka O(1)."
+        }
+      },
+      "quote": "(h(k) + i) mod m",
+      "page": 3
+    },
+    {
+      "title": "Worst-Case Collisions & Tombstones",
+      "explanation": "Worst-case lookup degrades to O(n) when all keys land in one bucket. Linear probing suffers primary clustering; deletions from open addressing must mark a DELETED tombstone or later searches stop prematurely. Hash tables keep no sorted order.",
+      "translations": {
+        "en": {
+          "title": "Worst-Case Collisions & Tombstones",
+          "explanation": "Worst-case lookup degrades to O(n) when all keys land in one bucket. Linear probing suffers primary clustering; deletions from open addressing must mark a DELETED tombstone or later searches stop prematurely. Hash tables keep no sorted order."
+        },
+        "zh": {
+          "title": "最坏情况冲突与墓碑标记",
+          "explanation": "所有键落入同一桶时查找退化为 O(n)。线性探测存在主聚集；开放寻址删除需标记 DELETED 墓碑，否则后续探测搜索会提前终止。标准哈希表不保持排序。"
+        },
+        "ms": {
+          "title": "Pelanggaran Kes Terburuk & Tombstone",
+          "explanation": "Carian merosot ke O(n) apabila semua kunci berada dalam satu baldi. Linear probing mengalami primary clustering; pemadaman perlu tanda DELETED (tombstone) atau carian berhenti awal. Jadual hash tidak mengekalkan susunan terisiun."
+        }
+      },
+      "quote": "worst-case lookup degrades to O(n)",
+      "page": 4
+    }
+  ],
+  "402bddf3531d9412f3bf3fcc7bd68a08ebe28028433fe455f907d8c9fafe73de": [
+    {
+      "title": "Validity and counterexamples",
+      "explanation": "An argument is valid when no valuation makes all premises true and the conclusion false. One valuation that does so is a counterexample, which establishes invalidity; rows with a false premise decide nothing.",
+      "translations": {
+        "en": {
+          "title": "Validity and counterexamples",
+          "explanation": "An argument is valid when no valuation makes all premises true and the conclusion false. One valuation that does so is a counterexample, which establishes invalidity; rows with a false premise decide nothing."
+        },
+        "zh": {
+          "title": "有效性与反例",
+          "explanation": "论证有效是指不存在使所有前提为真而结论为假的赋值；这样的一个赋值就是反例，可证论证无效。前提为假的行不能判定有效性。"
+        },
+        "ms": {
+          "title": "Kesahan dan contoh balas",
+          "explanation": "Argumen adalah sah jika tiada penilaian membuat semua premis benar dan kesimpulan palsu. Satu penilaian sedemikian ialah contoh balas yang membuktikan ketidaksaahan; baris dengan premis palsu tidak menentukan apa-apa."
+        }
+      },
+      "quote": "An argument is valid when no valuation makes every premise true and its conclusion\nfalse. One such valuation is a counterexample and establishes invalidity.",
+      "page": 1
+    },
+    {
+      "title": "Affirming the consequent",
+      "explanation": "The form N -> S; S; therefore N is invalid: set N false and S true, making the conditional and S true while N is false. The fallacy of taking the consequent to imply the antecedent is called affirming the consequent.",
+      "translations": {
+        "en": {
+          "title": "Affirming the consequent",
+          "explanation": "The form N -> S; S; therefore N is invalid: set N false and S true, making the conditional and S true while N is false. The fallacy of taking the consequent to imply the antecedent is called affirming the consequent."
+        },
+        "zh": {
+          "title": "肯定后件谬误",
+          "explanation": "形式 N -> S; S; 因此 N 无效：取 N 为假、S 为真，此时条件句与 S 都真而 N 为假。由后件推出前件的谬误称为肯定后件。"
+        },
+        "ms": {
+          "title": "Mengesahkan konsekuen",
+          "explanation": "Bentuk N -> S; S; maka N tidak sah: tetapkan N palsu dan S benar, menjadikan syarat bersyarat dan S benar manakala N palsu. Kesilapan menarik kesimpulan anteseden dari konsekuen dipanggil mengesahkan konsekuen."
+        }
+      },
+      "quote": "This error is called affirming the consequent. A green screen alone does not force N.",
+      "page": 1
+    },
+    {
+      "title": "Modus ponens",
+      "explanation": "N -> S and N entail S: if N is true, the only way to keep N -> S true is to make S true. This valid inference rule is called modus ponens.",
+      "translations": {
+        "en": {
+          "title": "Modus ponens",
+          "explanation": "N -> S and N entail S: if N is true, the only way to keep N -> S true is to make S true. This valid inference rule is called modus ponens."
+        },
+        "zh": {
+          "title": "肯定前件（Modus ponens）",
+          "explanation": "由 N -> S 与 N 可推出 S：若 N 为真，要保持 N -> S 为真只能使 S 为真。这一有效推理规则称为肯定前件。"
+        },
+        "ms": {
+          "title": "Modus ponens",
+          "explanation": "N -> S dan N memerlukan S: jika N benar, satu-satunya cara mengekalkan N -> S benar ialah menjadikan S benar. Peraturan inferens sah ini dipanggil modus ponens."
+        }
+      },
+      "quote": "N -> S and N entail S. If N is true, the only way to keep N -> S true is to make\nS true. This reasoning is called modus ponens.",
+      "page": 2
+    },
+    {
+      "title": "Denying the antecedent is invalid",
+      "explanation": "N -> S and NOT N do not entail NOT S: with N false and S true, both premises are true while the conclusion is false, so that valuation is a counterexample.",
+      "translations": {
+        "en": {
+          "title": "Denying the antecedent is invalid",
+          "explanation": "N -> S and NOT N do not entail NOT S: with N false and S true, both premises are true while the conclusion is false, so that valuation is a counterexample."
+        },
+        "zh": {
+          "title": "否定前件谬误",
+          "explanation": "由 N -> S 与 NOT N 不能推出 NOT S：取 N 为假、S 为真，两个前提为真而结论为假，该赋值即反例。"
+        },
+        "ms": {
+          "title": "Menafikan anteseden tidak sah",
+          "explanation": "N -> S dan NOT N tidak memerlukan NOT S: dengan N palsu dan S benar, kedua-dua premis benar manakala kesimpulan palsu, jadi penilaian itu ialah contoh balas."
+        }
+      },
+      "quote": "N -> S and NOT N do not entail NOT S. Set N false and S true. This makes both\npremises true and the proposed conclusion false.",
+      "page": 2
+    },
+    {
+      "title": "Direction of a conditional",
+      "explanation": "U -> R and R -> U differ in truth conditions: testing U false and R true shows U -> R is false while R -> U is true, so a conditional need not be interchangeable with its converse.",
+      "translations": {
+        "en": {
+          "title": "Direction of a conditional",
+          "explanation": "U -> R and R -> U differ in truth conditions: testing U false and R true shows U -> R is false while R -> U is true, so a conditional need not be interchangeable with its converse."
+        },
+        "zh": {
+          "title": "条件句的方向性",
+          "explanation": "U -> R 与 R -> U 真值条件不同：取 U 假、R 真时，U -> R 为假而 R -> U 为真，故条件句与其逆命题不可互换。"
+        },
+        "ms": {
+          "title": "Arah syarat bersyarat",
+          "explanation": "U -> R dan R -> U mempunyai syarat kebenaran berbeza: dengan U palsu dan R benar, U -> R palsu manakala R -> U benar, jadi syarat bersyarat tidak boleh ditukar ganti dengan songsangnya."
+        }
+      },
+      "quote": "Compare\nU -> R with R -> U. Try U false and R true, then explain what the valuation\nshows about the direction of each conditional.",
+      "page": 2
+    }
+  ],
+  "b53adbf31022c529fd41f9fff79f0f55a93b599126240574a03df118aef26f13": [
+    {
+      "title": "Proposition and valuation",
+      "explanation": "A proposition makes a claim that can be assigned true or false; commands like \"Open the window\" are not propositions. A valuation assigns a truth value to each proposition letter.",
+      "translations": {
+        "en": {
+          "title": "Proposition and valuation",
+          "explanation": "A proposition makes a claim that can be assigned true or false; commands like \"Open the window\" are not propositions. A valuation assigns a truth value to each proposition letter."
+        },
+        "zh": {
+          "title": "命题与赋值",
+          "explanation": "命题是可判定真假的陈述，如命令\"打开窗户\"不是命题。赋值给每个命题字母指派一个真值。"
+        },
+        "ms": {
+          "title": "Proposisi dan penilaian",
+          "explanation": "Proposisi membuat dakwaan yang boleh ditentukan benar atau palsu; arahan seperti \"Buka tingkap\" bukan proposisi. Penilaian memberi nilai kebenaran kepada setiap huruf."
+        }
+      },
+      "quote": "A proposition makes a claim that can be assigned true or false",
+      "page": 1
+    },
+    {
+      "title": "Basic connectives: NOT, AND, OR",
+      "explanation": "NOT P reverses P's truth value; P AND Q is true only when both hold; P OR Q is inclusive, true when either or both hold, per the truth table rows.",
+      "translations": {
+        "en": {
+          "title": "Basic connectives: NOT, AND, OR",
+          "explanation": "NOT P reverses P's truth value; P AND Q is true only when both hold; P OR Q is inclusive, true when either or both hold, per the truth table rows."
+        },
+        "zh": {
+          "title": "基本联结词：NOT、AND、OR",
+          "explanation": "NOT P 反转 P 的真值；P AND Q 仅在两者都真时为真；P OR Q 是相容的，任一或两者为真即为真。"
+        },
+        "ms": {
+          "title": "Konektor asas: NOT, AND, OR",
+          "explanation": "NOT P membalikkan nilai kebenaran P; P AND Q benar hanya apabila kedua-duanya benar; P OR Q inklusif, benar apabila salah satu atau kedua-duanya benar."
+        }
+      },
+      "quote": "P OR Q is inclusive: either proposition can hold, including the case where both hold",
+      "page": 1
+    },
+    {
+      "title": "Truth table row count",
+      "explanation": "A complete truth table for a formula with n distinct proposition letters has 2^n rows, one for each possible valuation.",
+      "translations": {
+        "en": {
+          "title": "Truth table row count",
+          "explanation": "A complete truth table for a formula with n distinct proposition letters has 2^n rows, one for each possible valuation."
+        },
+        "zh": {
+          "title": "真值表行数",
+          "explanation": "含 n 个不同命题字母的公式的完整真值表需列出 2^n 行，对应每种可能的赋值。"
+        },
+        "ms": {
+          "title": "Bilangan baris jadual kebenaran",
+          "explanation": "Jadual kebenaran lengkap bagi formula dengan n huruf proposisi berbeza menyenaraikan 2^n baris, satu bagi setiap penilaian."
+        }
+      },
+      "quote": "list 2^n rows in a complete table",
+      "page": 1
+    },
+    {
+      "title": "Material conditional",
+      "explanation": "In P -> Q, P is the antecedent and Q the consequent. P -> Q is false only when P is true and Q is false, which gives a way to disprove a conditional.",
+      "translations": {
+        "en": {
+          "title": "Material conditional",
+          "explanation": "In P -> Q, P is the antecedent and Q the consequent. P -> Q is false only when P is true and Q is false, which gives a way to disprove a conditional."
+        },
+        "zh": {
+          "title": "实质条件句",
+          "explanation": "在 P -> Q 中，P 是前件、Q 是后件。P -> Q 仅当 P 真且 Q 假时为假，这提供了反驳条件句的方法。"
+        },
+        "ms": {
+          "title": "Conditional material",
+          "explanation": "Dalam P -> Q, P ialah anteseden dan Q ialah konsekuen. P -> Q palsu hanya apabila P benar dan Q palsu, memberi cara untuk menafikan conditional."
+        }
+      },
+      "quote": "P -> Q is false only when P is true and Q is false",
+      "page": 2
+    },
+    {
+      "title": "Converse and contrapositive",
+      "explanation": "The converse Q -> P swaps the propositions and can differ in truth value from P -> Q. The contrapositive NOT Q -> NOT P matches P -> Q on every valuation.",
+      "translations": {
+        "en": {
+          "title": "Converse and contrapositive",
+          "explanation": "The converse Q -> P swaps the propositions and can differ in truth value from P -> Q. The contrapositive NOT Q -> NOT P matches P -> Q on every valuation."
+        },
+        "zh": {
+          "title": "逆命题与逆否命题",
+          "explanation": "逆命题 Q -> P 交换两命题，真值可能与 P -> Q 不同；逆否命题 NOT Q -> NOT P 在每种赋值下都与 P -> Q 相同。"
+        },
+        "ms": {
+          "title": "Konvers dan kontrapositif",
+          "explanation": "Konvers Q -> P menukar kedua-dua proposisi dan nilainya boleh berbeza daripada P -> Q. Kontrapositif NOT Q -> NOT P sama dengan P -> Q pada setiap penilaian."
+        }
+      },
+      "quote": "The contrapositive NOT Q -> NOT P swaps\nand negates them. It has the same result as P -> Q on every row.",
+      "page": 2
+    },
+    {
+      "title": "Logical equivalence",
+      "explanation": "Two formulas are logically equivalent when their truth values match on every valuation, e.g. P -> Q and its contrapositive.",
+      "translations": {
+        "en": {
+          "title": "Logical equivalence",
+          "explanation": "Two formulas are logically equivalent when their truth values match on every valuation, e.g. P -> Q and its contrapositive."
+        },
+        "zh": {
+          "title": "逻辑等价",
+          "explanation": "当两个公式在每种赋值下真值都一致时，它们逻辑等价，例如 P -> Q 与其逆否命题。"
+        },
+        "ms": {
+          "title": "Kesetaraan logik",
+          "explanation": "Dua formula adalah setara secara logik apabila nilai kebenaran mereka sepadan pada setiap penilaian, cth. P -> Q dan kontrapositifnya."
+        }
+      },
+      "quote": "Two formulas are logically equivalent when their truth values match on every valuation.",
+      "page": 2
+    }
+  ],
+  "1f677c31935ecf9b0d0d8faa936fc3085a82c7e7518926bad8f6b9b56c779de9": [
+    {
+      "title": "Binary search precondition: sorted array",
+      "explanation": "Binary search finds a target in a sorted random-access array by halving the interval each step; if the array is not sorted, discarding half fails silently.",
+      "translations": {
+        "en": {
+          "title": "Binary search precondition: sorted array",
+          "explanation": "Binary search finds a target in a sorted random-access array by halving the interval each step; if the array is not sorted, discarding half fails silently."
+        },
+        "zh": {
+          "title": "二分查找前提：数组必须有序",
+          "explanation": "二分查找在有序的可随机访问数组中通过每步折半区间来定位目标；若数组无序，丢弃一半会静默失败。"
+        },
+        "ms": {
+          "title": "Pra-syarat carian binari: tatasusunan tersusun",
+          "explanation": "Carian binari mencari sasaran dalam tatasusunan tersusun dengan membahagikan selang setiap langkah; jika tidak tersusun, pembuangan separuh gagal senyap."
+        }
+      },
+      "quote": "If the input array is NOT sorted, discarding half fails silently.",
+      "page": 1
+    },
+    {
+      "title": "Overflow-safe midpoint formula",
+      "explanation": "Use mid = low + (high - low) // 2 instead of (low + high) // 2, since the direct sum can overflow 32-bit integers for large indices.",
+      "translations": {
+        "en": {
+          "title": "Overflow-safe midpoint formula",
+          "explanation": "Use mid = low + (high - low) // 2 instead of (low + high) // 2, since the direct sum can overflow 32-bit integers for large indices."
+        },
+        "zh": {
+          "title": "防溢出中点公式",
+          "explanation": "使用 mid = low + (high - low) // 2 而非 (low + high) // 2，因为直接求和在大索引下可能溢出32位整数。"
+        },
+        "ms": {
+          "title": "Formula titik tengah selamat limpahan",
+          "explanation": "Gunakan mid = low + (high - low) // 2, bukannya (low + high) // 2, kerana hasil tambah terus boleh melimpahi integer 32-bit untuk indeks besar."
+        }
+      },
+      "quote": "mid = low + (high - low) // 2",
+      "page": 1
+    },
+    {
+      "title": "Loop invariant and interval updates",
+      "explanation": "Maintain the closed interval [low, high] with condition low <= high; update low = mid + 1 and high = mid - 1 so progress is guaranteed and no infinite loop occurs on adjacent indices.",
+      "translations": {
+        "en": {
+          "title": "Loop invariant and interval updates",
+          "explanation": "Maintain the closed interval [low, high] with condition low <= high; update low = mid + 1 and high = mid - 1 so progress is guaranteed and no infinite loop occurs on adjacent indices."
+        },
+        "zh": {
+          "title": "循环不变式与区间更新",
+          "explanation": "维护闭区间 [low, high]，条件用 low <= high；更新 low = mid + 1、high = mid - 1，保证进展并在相邻索引时不陷入死循环。"
+        },
+        "ms": {
+          "title": "Invariant gelung dan kemas kini selang",
+          "explanation": "Kekalkan selang tertutup [low, high] dengan syarat low <= high; kemas kini low = mid + 1 dan high = mid - 1 supaya kemajuan dijamin dan gelung tak berhingga dielakkan."
+        }
+      },
+      "quote": "the loop condition MUST be low <= high, not low < high",
+      "page": 2
+    },
+    {
+      "title": "Logarithmic recurrence T(n) = T(n/2) + O(1)",
+      "explanation": "Each comparison shrinks the candidate range from n to at most n/2, giving the recurrence T(n) = T(n/2) + O(1), which solves to O(log n) worst-case time.",
+      "translations": {
+        "en": {
+          "title": "Logarithmic recurrence T(n) = T(n/2) + O(1)",
+          "explanation": "Each comparison shrinks the candidate range from n to at most n/2, giving the recurrence T(n) = T(n/2) + O(1), which solves to O(log n) worst-case time."
+        },
+        "zh": {
+          "title": "对数递推式 T(n) = T(n/2) + O(1)",
+          "explanation": "每次比较把候选范围从 n 缩到至多 n/2，得到递推式 T(n) = T(n/2) + O(1)，解为最坏情形 O(log n) 时间。"
+        },
+        "ms": {
+          "title": "Ulangan logaritma T(n) = T(n/2) + O(1)",
+          "explanation": "Setiap perbandingan mengecilkan julat daripada n kepada paling banyak n/2, menghasilkan ulangan T(n) = T(n/2) + O(1) yang diselesaikan kepada masa terburuk O(log n)."
+        }
+      },
+      "quote": "T(n) = T(n/2) + O(1) solves to O(log n) worst-case time",
+      "page": 2
+    },
+    {
+      "title": "Recursion base cases",
+      "explanation": "Every recursive function needs a terminating base case plus a recursive case that strictly reduces the problem; a missing or unreachable base case causes infinite recursion and stack overflow.",
+      "translations": {
+        "en": {
+          "title": "Recursion base cases",
+          "explanation": "Every recursive function needs a terminating base case plus a recursive case that strictly reduces the problem; a missing or unreachable base case causes infinite recursion and stack overflow."
+        },
+        "zh": {
+          "title": "递归的基例",
+          "explanation": "每个递归函数需要终止的基例，以及严格缩小问题规模的递归情形；缺少或不可达的基例会导致无限递归与栈溢出。"
+        },
+        "ms": {
+          "title": "Kes asas rekursi",
+          "explanation": "Setiap fungsi rekursif perlukan kes asas penamat dan kes rekursif yang mengurangkan masalah; kes asas hilang atau tak tercapai menyebabkan rekursi tak berhingga dan limpah tindanan."
+        }
+      },
+      "quote": "Missing or unreachable base case causes infinite recursion and a stack overflow error.",
+      "page": 3
+    },
+    {
+      "title": "Recursive vs iterative space complexity",
+      "explanation": "Recursive binary search uses O(log n) stack space (one frame per call); the iterative version only overwrites low, high, mid, using O(1) space.",
+      "translations": {
+        "en": {
+          "title": "Recursive vs iterative space complexity",
+          "explanation": "Recursive binary search uses O(log n) stack space (one frame per call); the iterative version only overwrites low, high, mid, using O(1) space."
+        },
+        "zh": {
+          "title": "递归与迭代的空间复杂度",
+          "explanation": "递归二分查找每次调用压入一帧，占用 O(log n) 辅助栈空间；迭代版本只覆写 low、high、mid，空间为 O(1)。"
+        },
+        "ms": {
+          "title": "Kompleksitas ruang rekursif vs iteratif",
+          "explanation": "Carian binari rekursif menggunakan ruang tindanan O(log n); versi berulang hanya menulis ganti low, high, mid, menggunakan ruang O(1)."
+        }
+      },
+      "quote": "Recursive binary search pushes one stack frame per call, using O(log n) auxiliary stack space.",
+      "page": 3
+    }
+  ]
+}

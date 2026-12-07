@@ -916,6 +916,18 @@ Object.assign(copy, {
     "CS101 · Algoritma & Struktur Data",
     "CS101 · 算法与数据结构（英文完整示范课）"
   ],
+  "LOGIC101 · Introduction to Formal Logic": [
+    "LOGIC101 · Pengenalan kepada Logik Formal",
+    "LOGIC101 · 形式逻辑导论"
+  ],
+  "Review": ["Ulang kaji", "复习"],
+  "Practice recent topics": ["Latihan topik terkini", "近期知识综合练习"],
+  "Reset example progress": ["Tetapkan semula kemajuan contoh", "恢复演示进度"],
+  "Restore the example study history for this course?": ["Pulihkan sejarah pembelajaran contoh kursus ini?", "恢复本课程的演示学习进度和答题记录？"],
+  "{count} questions due": ["{count} soalan untuk diulang kaji", "{count} 道题待复习"],
+  "Next review": ["Ulang kaji seterusnya", "下次复习"],
+  "Missed questions will appear here after practice.": ["Soalan yang salah akan disenaraikan selepas latihan.", "练习中的错题会出现在这里。"],
+  "Could not load review.": ["Gagal memuatkan ulang kaji.", "无法读取复习记录。"],
   "Enable AI notes & quizzes": [
     "Aktifkan nota & kuiz AI",
     "一键开启 AI 笔记与智能出题"

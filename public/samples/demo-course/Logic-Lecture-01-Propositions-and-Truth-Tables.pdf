@@ -1,0 +1,107 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [6 0 R 8 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 2200 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (LOGIC101  |  Lecture 01: Propositions and Truth Tables) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 1 / 2) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (LECTURE 01) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Propositions and connectives) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (A proposition makes a claim that can be assigned true or false. A request such as) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td ("Open the window" does not make a claim. Let P mean "The sensor is active" and Q) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 622 Td (mean "The logger has power". A valuation assigns a truth value to each letter.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 596 Td (Negation, conjunction and inclusive disjunction) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 578 Td (-  NOT P reverses the truth value of P.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 562 Td (-  P AND Q requires both propositions to hold.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 546 Td (-  P OR Q is inclusive: either proposition can hold, including the case where both hold.) Tj ET
+q 0.961 0.965 0.976 rg 0.86 0.88 0.92 RG 0.8 w 52 447.5 508 88.5 re B Q
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 520 Td (P  Q  |  NOT P  P AND Q  P OR Q) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 505.5 Td (T  T  |    F       T        T) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 491 Td (T  F  |    F       F        T) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 476.5 Td (F  T  |    T       F        T) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 462 Td (F  F  |    T       F        F) Tj ET
+q 0.933 0.949 1.000 rg 0.78 0.82 0.99 RG 0.8 w 52 412 508 33.5 re B Q
+q 0.310 0.275 0.898 rg 52 412 3.5 33.5 re f Q
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 428.5 Td (When a formula has n distinct proposition letters, list 2^n rows in a complete table.) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf open-course sample  |  Adapted from forall x: Calgary  |  CC BY 4.0) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 2786 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (LOGIC101  |  Lecture 01: Propositions and Truth Tables) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 2 / 2) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (LECTURE 01) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Conditionals and their counterexamples) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (In a material conditional P -> Q, P is the antecedent and Q is the consequent.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td (P -> Q is false only when P is true and Q is false. This row gives a way to disprove) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 622 Td (a conditional without explaining why its antecedent or consequent has that value.) Tj ET
+q 0.961 0.965 0.976 rg 0.86 0.88 0.92 RG 0.8 w 52 523.5 508 88.5 re B Q
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 596 Td (P  Q  |  P -> Q  Q -> P  NOT Q -> NOT P) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 581.5 Td (T  T  |     T       T           T) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 567 Td (T  F  |     F       T           F) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 552.5 Td (F  T  |     T       F           T) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 538 Td (F  F  |     T       T           T) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 505.5 Td (Converse and contrapositive) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 487.5 Td (The converse Q -> P swaps the two propositions. The second and third rows show) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 471.5 Td (that this can change the truth value. The contrapositive NOT Q -> NOT P swaps) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 455.5 Td (and negates them. It has the same result as P -> Q on every row.) Tj ET
+q 0.933 0.949 1.000 rg 0.78 0.82 0.99 RG 0.8 w 52 412 508 33.5 re B Q
+q 0.310 0.275 0.898 rg 52 412 3.5 33.5 re f Q
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 428.5 Td (Two formulas are logically equivalent when their truth values match on every valuation.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 394 Td (Open textbook source) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 376 Td (Adapted from forall x: Calgary by Aaron Thomas-Bolduc and Richard Zach, based on work) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 360 Td (by Tim Button and P. D. Magnus. This edition uses new examples and a shortened layout.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 344 Td (Source: https://forallx.openlogicproject.org/  |  License: https://creativecommons.org/licenses/by/4.0/) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf open-course sample  |  Adapted from forall x: Calgary  |  CC BY 4.0) Tj ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000266 00000 n 
+0000000334 00000 n 
+0000000480 00000 n 
+0000002732 00000 n 
+0000002878 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+5716
+%%EOF

@@ -1,0 +1,101 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [6 0 R 8 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 2193 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (LOGIC101  |  Lab 01: Arguments and Counterexamples) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 1 / 2) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (LAB 01) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Test an argument using a valuation) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (An argument is valid when no valuation makes every premise true and its conclusion) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td (false. One such valuation is a counterexample and establishes invalidity. Rows with) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 622 Td (a false premise do not decide whether an argument is valid.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 596 Td (Worked case: a monitoring app) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 578 Td (Let N mean "The network is online" and S mean "The status screen is green".) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 562 Td (Test: N -> S; S; therefore N. Set N to false and S to true. In this valuation) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 546 Td (the conditional and S are true, yet N is false. The argument is invalid.) Tj ET
+q 0.933 0.949 1.000 rg 0.78 0.82 0.99 RG 0.8 w 52 502.5 508 33.5 re B Q
+q 0.310 0.275 0.898 rg 52 502.5 3.5 33.5 re f Q
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 519 Td (This error is called affirming the consequent. A green screen alone does not force N.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 484.5 Td (Practice before opening page 2) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 466.5 Td (-  Test N -> S; N; therefore S. Can the premises be true while S is false?) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 450.5 Td (-  Test N -> S; NOT N; therefore NOT S. Find a valuation if one exists.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 434.5 Td (-  Try one complete two-letter truth table to check both arguments.) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf open-course sample  |  Adapted from forall x: Calgary  |  CC BY 4.0) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 2364 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (LOGIC101  |  Lab 01: Arguments and Counterexamples) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 2 / 2) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (LAB 01) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Check the reasoning and apply it) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 650 Td (Practice check) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 632 Td (N -> S and N entail S. If N is true, the only way to keep N -> S true is to make) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 616 Td (S true. This reasoning is called modus ponens.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 594 Td (N -> S and NOT N do not entail NOT S. Set N false and S true. This makes both) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 578 Td (premises true and the proposed conclusion false.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 552 Td (Transfer to another situation) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 534 Td (Let U mean "The update completed" and R mean "The report was sent". Compare) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 518 Td (U -> R with R -> U. Try U false and R true, then explain what the valuation) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 502 Td (shows about the direction of each conditional.) Tj ET
+q 0.933 0.949 1.000 rg 0.78 0.82 0.99 RG 0.8 w 52 458.5 508 33.5 re B Q
+q 0.310 0.275 0.898 rg 52 458.5 3.5 33.5 re f Q
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 475 Td (When checking an argument, distinguish the conclusion from the truth of its premises.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 440.5 Td (Open textbook source) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 422.5 Td (Adapted from forall x: Calgary by Aaron Thomas-Bolduc and Richard Zach, based on work) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 406.5 Td (by Tim Button and P. D. Magnus. This edition uses new examples and a shortened layout.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 390.5 Td (Source: https://forallx.openlogicproject.org/  |  License: https://creativecommons.org/licenses/by/4.0/) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf open-course sample  |  Adapted from forall x: Calgary  |  CC BY 4.0) Tj ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000266 00000 n 
+0000000334 00000 n 
+0000000480 00000 n 
+0000002725 00000 n 
+0000002871 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+5287
+%%EOF

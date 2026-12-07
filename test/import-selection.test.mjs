@@ -159,7 +159,7 @@ async function mockOriginalPdf(_courseId, _fileName, _hash, readBytes) {
 const fetchMocks = new WeakMap();
 const courseStores = new WeakMap();
 
-async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), loadOriginal = mockOriginalPdf) {
+async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), loadOriginal = mockOriginalPdf, {realBrowser=false, extractor=extractApi.extractDocument}={}) {
   const appUrl = new URL('../src/main.js', import.meta.url);
   appUrl.searchParams.set('test', t.name);
   // A fresh module URL per openApp() call: the app module holds
@@ -301,6 +301,12 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   }
   globalThis.document = { getElementById: get, createElement: element, body: element(),
     documentElement: element('html'), querySelectorAll: () => [languageLabel, ...copyLabels.map(([id]) => get(id))] };
+  if (realBrowser) {
+    const previousWindow=globalThis.window;
+    globalThis.window={};
+    t.after(()=>{if(previousWindow===undefined)delete globalThis.window;else globalThis.window=previousWindow;});
+    globalThis.document.createTextNode = text => ({textContent:text});
+  }
   get('folder-input').webkitdirectory = true;
   globalThis.selectionTestBackend = backend;
   globalThis.selectionTestCourseStore = courseStores.get(backend);
@@ -310,7 +316,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
   globalThis.selectionTestResolveSourceRef = extractApi.resolveSourceRef;
   globalThis.selectionTestSplitTextLines = extractApi.splitTextLines;
   globalThis.selectionTestLoadPdfDocument = loadOriginal;
-  globalThis.selectionTestExtractDocument = extractApi.extractDocument;
+  globalThis.selectionTestExtractDocument = extractor;
   const fetchMock = fetchMocks.get(t);
   if (fetchMock) {
     fetchMock.mock.mockImplementation(fetchResponse);
@@ -361,6 +367,65 @@ test('reopening the app restores the original fetch when the UI fixture ends', a
     await openApp(fixture, backend);
   });
   assert.equal(globalThis.fetch, originalFetch);
+});
+
+test('Example imports both demo courses and their real PDF pages once', async t => {
+  const backend = await createBackend();
+  const requests = [];
+  const fetchSample = async url => {
+    if (!url.startsWith('/samples/demo-course/') || !url.endsWith('.pdf')) return new Response(null,{status:404});
+    requests.push(url);
+    return new Response(fs.readFileSync(path.join(root,'public',url)));
+  };
+  const {get} = await openApp(t,backend,fetchSample);
+  globalThis.selectionTestExtractDocument = realExtractDocument;
+  await get('auth-demo-quick').click();
+  await get('auth-demo-quick').click();
+  const courses = await listCourses(backend);
+  assert.equal(courses.length,2);
+  assert.deepEqual(courses.map(course=>course.name).sort(),['CS101 · Algorithms & Data Structures','LOGIC101 · Introduction to Formal Logic']);
+  assert.equal(requests.length,5);
+  const logic = courses.find(course=>course.name.startsWith('LOGIC101'));
+  const {createCourseReview}=await import('../src/shelf-course-review.mjs');
+  const queue=await createCourseReview({storage:courseStores.get(backend)}).queue(await studyModule.buildCourseMap(backend,logic.id));
+  assert.ok(queue.dueCount>=1);
+  const files = await listCourseEntries(backend,logic.id);
+  assert.equal(files.length,2);
+  for (const {fileName,activeHash} of files) {
+    const {pages} = await extractApi.listExtractedPages(backend,logic.id,fileName,activeHash);
+    assert.equal(pages.length,2);
+    assert.match(pages[1].text,/creativecommons\.org\/licenses\/by\/4\.0/);
+  }
+});
+
+test('refreshing an existing Example adds only the missing course and preserves existing courses and files', async t => {
+  const backend = await createBackend();
+  const {courseId:oldId} = await ensureCourse(backend,'CS101 · 算法与数据结构（英文完整示范课）');
+  const {courseId:personalId} = await ensureCourse(backend,'My own course');
+  await importFiles(backend,oldId,[{name:'Existing notes.txt',bytes:bytesOf('Existing local data')}]);
+  const local = new Map([['lectureshelf:demo-session:v1',JSON.stringify({email:'example@123.com',name:'Example'})]]);
+  const original = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:k=>local.get(k)??null,setItem:(k,v)=>local.set(k,v),removeItem:k=>local.delete(k)}});
+  t.after(()=>{if(original)Object.defineProperty(globalThis,'localStorage',original);else delete globalThis.localStorage;});
+  const requested = [];
+  await openApp(t,backend,async url=>{
+    if (!url.startsWith('/samples/demo-course/') || !url.endsWith('.pdf')) return new Response(null,{status:404});
+    requested.push(url);
+    return new Response(fs.readFileSync(path.join(root,'public',url)));
+  },mockOriginalPdf,{realBrowser:true,extractor:realExtractDocument});
+  // Startup opens the workspace before the background demo seeding finishes.
+  for (let attempt=0;attempt<120;attempt++) {
+    const logic=(await listCourses(backend)).find(({name})=>name.startsWith('LOGIC101'));
+    if(logic&&(await courseStores.get(backend).load(logic.id)).some(row=>row.type==='demo-progress-v1'))break;
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
+  const courses = await listCourses(backend);
+  assert.equal(courses.length,3);
+  assert.equal(courses.find(course=>course.name.startsWith('CS101')).id,oldId);
+  assert.ok(courses.some(course=>course.id===personalId));
+  assert.deepEqual((await listCourseEntries(backend,oldId)).map(file=>file.fileName),['Existing notes.txt']);
+  assert.equal(requested.length,2);
+  assert.ok(requested.every(url=>url.includes('/Logic-')));
 });
 
 function chooseDestination(get, courseId, name = '') {

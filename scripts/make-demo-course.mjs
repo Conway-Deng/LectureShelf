@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generates 3 complete, self-contained English university CS101 PDFs into
+// Generates self-contained university demo PDFs into
 // public/samples/demo-course/ for judge demos & first-run onboarding.
 // Uses pure Type-1 PDF-1.4 fonts (Helvetica, Helvetica-Bold, Courier)
 // and clean vector styling so pdfjs-dist renders crisp full pages and
@@ -13,7 +13,7 @@ const outDir = path.join(root, 'public', 'samples', 'demo-course');
 
 const escPdf = (str) => String(str).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 
-function renderPageOps(pageSpec, courseHeader, pageNum, totalPages) {
+function renderPageOps(pageSpec, courseHeader, pageNum, totalPages, footer) {
   const ops = [];
   // Top obsidian banner & indigo accent stripe
   ops.push('q');
@@ -80,11 +80,11 @@ function renderPageOps(pageSpec, courseHeader, pageNum, totalPages) {
 
   // Footer
   ops.push('q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q');
-  ops.push('BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf Demo Course  |  Source-grounded CS101 Study Material) Tj ET');
+  ops.push('BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (' + escPdf(footer) + ') Tj ET');
   return ops.join('\n');
 }
 
-function buildStyledPdf(courseHeader, pages) {
+function buildStyledPdf(courseHeader, pages, footer = 'LectureShelf Demo Course  |  Source-grounded CS101 Study Material') {
   const enc = new TextEncoder();
   const objects = new Map();
   objects.set(1, '<< /Type /Catalog /Pages 2 0 R >>');
@@ -101,7 +101,7 @@ function buildStyledPdf(courseHeader, pages) {
   objects.set(2, `<< /Type /Pages /Count ${pages.length} /Kids [${kids}] >>`);
 
   pageEntries.forEach((entry, i) => {
-    const streamStr = renderPageOps(pages[i], courseHeader, i + 1, pages.length);
+    const streamStr = renderPageOps(pages[i], courseHeader, i + 1, pages.length, footer);
     objects.set(
       entry.pageId,
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents ${entry.contentId} 0 R >>`,
@@ -454,9 +454,81 @@ const DEMO_FILES = [
   },
 ];
 
+const LOGIC_FOOTER = 'LectureShelf open-course sample  |  Adapted from forall x: Calgary  |  CC BY 4.0';
+const LOGIC_CREDIT = {type:'para',lines:[
+  'Adapted from forall x: Calgary by Aaron Thomas-Bolduc and Richard Zach, based on work',
+  'by Tim Button and P. D. Magnus. This edition uses new examples and a shortened layout.',
+  'Source: https://forallx.openlogicproject.org/  |  License: https://creativecommons.org/licenses/by/4.0/',
+]};
+DEMO_FILES.push(
+  {
+    fileName:'Logic-Lecture-01-Propositions-and-Truth-Tables.pdf',
+    header:'LOGIC101  |  Lecture 01: Propositions and Truth Tables',
+    footer:LOGIC_FOOTER,
+    pages:[
+      {kicker:'LECTURE 01',title:'Propositions and connectives',blocks:[
+        {type:'para',lines:['A proposition makes a claim that can be assigned true or false. A request such as',
+          '"Open the window" does not make a claim. Let P mean "The sensor is active" and Q',
+          'mean "The logger has power". A valuation assigns a truth value to each letter.']},
+        {type:'heading',text:'Negation, conjunction and inclusive disjunction'},
+        {type:'bullets',items:[['NOT P reverses the truth value of P.'],['P AND Q requires both propositions to hold.'],
+          ['P OR Q is inclusive: either proposition can hold, including the case where both hold.']]},
+        {type:'code',lines:['P  Q  |  NOT P  P AND Q  P OR Q','T  T  |    F       T        T','T  F  |    F       F        T','F  T  |    T       F        T','F  F  |    T       F        F']},
+        {type:'callout',lines:['When a formula has n distinct proposition letters, list 2^n rows in a complete table.']},
+      ]},
+      {kicker:'LECTURE 01',title:'Conditionals and their counterexamples',blocks:[
+        {type:'para',lines:['In a material conditional P -> Q, P is the antecedent and Q is the consequent.',
+          'P -> Q is false only when P is true and Q is false. This row gives a way to disprove',
+          'a conditional without explaining why its antecedent or consequent has that value.']},
+        {type:'code',lines:['P  Q  |  P -> Q  Q -> P  NOT Q -> NOT P','T  T  |     T       T           T','T  F  |     F       T           F','F  T  |     T       F           T','F  F  |     T       T           T']},
+        {type:'heading',text:'Converse and contrapositive'},
+        {type:'para',lines:['The converse Q -> P swaps the two propositions. The second and third rows show',
+          'that this can change the truth value. The contrapositive NOT Q -> NOT P swaps',
+          'and negates them. It has the same result as P -> Q on every row.']},
+        {type:'callout',lines:['Two formulas are logically equivalent when their truth values match on every valuation.']},
+        {type:'heading',text:'Open textbook source'},LOGIC_CREDIT,
+      ]},
+    ],
+  },
+  {
+    fileName:'Logic-Lab-01-Arguments-and-Counterexamples.pdf',
+    header:'LOGIC101  |  Lab 01: Arguments and Counterexamples',
+    footer:LOGIC_FOOTER,
+    pages:[
+      {kicker:'LAB 01',title:'Test an argument using a valuation',blocks:[
+        {type:'para',lines:['An argument is valid when no valuation makes every premise true and its conclusion',
+          'false. One such valuation is a counterexample and establishes invalidity. Rows with',
+          'a false premise do not decide whether an argument is valid.']},
+        {type:'heading',text:'Worked case: a monitoring app'},
+        {type:'para',lines:['Let N mean "The network is online" and S mean "The status screen is green".',
+          'Test: N -> S; S; therefore N. Set N to false and S to true. In this valuation',
+          'the conditional and S are true, yet N is false. The argument is invalid.']},
+        {type:'callout',lines:['This error is called affirming the consequent. A green screen alone does not force N.']},
+        {type:'heading',text:'Practice before opening page 2'},
+        {type:'bullets',items:[['Test N -> S; N; therefore S. Can the premises be true while S is false?'],
+          ['Test N -> S; NOT N; therefore NOT S. Find a valuation if one exists.'],
+          ['Try one complete two-letter truth table to check both arguments.']]},
+      ]},
+      {kicker:'LAB 01',title:'Check the reasoning and apply it',blocks:[
+        {type:'heading',text:'Practice check'},
+        {type:'para',lines:['N -> S and N entail S. If N is true, the only way to keep N -> S true is to make',
+          'S true. This reasoning is called modus ponens.']},
+        {type:'para',lines:['N -> S and NOT N do not entail NOT S. Set N false and S true. This makes both',
+          'premises true and the proposed conclusion false.']},
+        {type:'heading',text:'Transfer to another situation'},
+        {type:'para',lines:['Let U mean "The update completed" and R mean "The report was sent". Compare',
+          'U -> R with R -> U. Try U false and R true, then explain what the valuation',
+          'shows about the direction of each conditional.']},
+        {type:'callout',lines:['When checking an argument, distinguish the conclusion from the truth of its premises.']},
+        {type:'heading',text:'Open textbook source'},LOGIC_CREDIT,
+      ]},
+    ],
+  },
+);
+
 fs.mkdirSync(outDir, { recursive: true });
 for (const doc of DEMO_FILES) {
-  const bytes = buildStyledPdf(doc.header, doc.pages);
+  const bytes = buildStyledPdf(doc.header, doc.pages, doc.footer);
   const target = path.join(outDir, doc.fileName);
   fs.writeFileSync(target, bytes);
   console.log(`wrote ${path.relative(root, target)} (${bytes.length} bytes, ${doc.pages.length} pages)`);

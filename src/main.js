@@ -47,6 +47,7 @@ import { courseAnalysisDraft, LOCAL_STUDY_SESSION, requestCourseAnalysis } from 
 import { ORGANIZATION_READINESS_API } from './shelf-organization-contract.mjs';
 import { createLessonWorkspace } from './shelf-lesson-workspace.mjs';
 import { createCourseStore } from './shelf-course-store.mjs';
+import { seedDemoProgress } from './shelf-demo-progress.mjs';
 import { matchVerbatimSpan } from './shelf-lesson-contract.mjs';
 import { extractPptxSlideMedia } from './shelf-pptx.mjs';
 import { mainTopics } from './shelf-course-engine.mjs';
@@ -260,15 +261,19 @@ function clearError() {
   els.appError.hidden = true;
 }
 
+const courseAIStorage = createCourseStore();
 const lessonWorkspace = createLessonWorkspace({
   getScope: () => ({ courseId: state.courseId, courseName: state.courses.find(({ id }) => id === state.courseId)?.name,
     language: state.language, map: state.courseMap, reader: state.readerTarget, readerPage: state.tutorSelection?.type==='page'?state.tutorSelection.from:null, readerKind:state.readerTarget?kindForFileName(state.readerTarget.fileName):null, view: els.app.dataset.view }),
-  storage: createCourseStore(),
+  storage: courseAIStorage,
   getSplitView: () => state.splitView && Boolean(state.readerTarget),
   isPublicAIReady: () => state.aiStatus === 'ready',
   onOpenAISettings: openAISettings,
   onOpenTopic: (file, topic) => { showView('study'); lessonWorkspace.selectTopic(file, topic); },
   onKnowledge: () => { state.splitView = false; clearStudySelection(); if(els.app.dataset.materials==='true')setStudyMode('topics'); },
+  onOpenPractice: () => showView('study'),
+  canResetDemo: id => state.authSession?.email?.toLowerCase()===DEFAULT_DEMO_ACCOUNT.email && DEMO_COURSES.some(preset=>findDemoCourse(preset)?.id===id),
+  onResetDemo: id => prepareDemoProgress(id,true),
   onError: showError,
   loadPages: ({ courseId, fileName, hash }) => listExtractedPages(state.backend, courseId, fileName, hash),
   openSource: (ref, isCurrent, returnToPractice, quote) => onOpenReference(ref, null, isCurrent, returnToPractice, quote),
@@ -305,8 +310,9 @@ function showView(view) {
 }
 
 function courseLabel(course) {
+  const label = DEMO_COURSES.some(({name})=>name===course.name) ? t(course.name) : course.name;
   return state.courses.some(({ id, name }) => id !== course.id && name === course.name)
-    ? `${course.name} · ${course.id.slice(2, 10)}` : course.name;
+    ? `${label} · ${course.id.slice(2, 10)}` : label;
 }
 
 function appendOption(select, value, label) {
@@ -2616,6 +2622,24 @@ async function onCourseSelectChange(preserveImport = false) {
 
 const IS_REAL_BROWSER = typeof globalThis.window !== 'undefined' && typeof globalThis.document?.createTextNode === 'function';
 const DEFAULT_DEMO_ACCOUNT = { email: 'example@123.com', password: '123', name: 'Example' };
+const DEMO_CATALOG_KEY = 'lectureshelf:installed-examples:v1';
+const DEMO_COURSES = [
+  {
+    id:'cs101',name:'CS101 · Algorithms & Data Structures',legacyName:'Sample Course · Structured Revision',
+    materials:[
+      ['Lecture 01 - Arrays, Hash Tables & Big-O.pdf','Lecture-01-Arrays-Hash-Tables-Big-O.pdf'],
+      ['Lab 01 - Hashing & Two-Sum Practice.pdf','Lab-01-Hashing-Two-Sum-Practice.pdf'],
+      ['Lecture 02 - Binary Search & Recursion.pdf','Lecture-02-Binary-Search-Recursion.pdf'],
+    ],
+  },
+  {
+    id:'logic101',name:'LOGIC101 · Introduction to Formal Logic',
+    materials:[
+      ['Lecture 01 - Propositions and Truth Tables.pdf','Logic-Lecture-01-Propositions-and-Truth-Tables.pdf'],
+      ['Lab 01 - Arguments and Counterexamples.pdf','Logic-Lab-01-Arguments-and-Counterexamples.pdf'],
+    ],
+  },
+];
 const AUTH_ACCOUNTS_KEY = 'lectureshelf:demo-accounts:v1';
 const AUTH_SESSION_KEY = 'lectureshelf:demo-session:v1';
 
@@ -2681,14 +2705,16 @@ async function enterWorkspaceAfterAuth(session, { autoSeed = false } = {}) {
   els.app.hidden = false;
   if (userName) userName.textContent = session?.name || 'Example';
   if (userMenu) userMenu.hidden = false;
-  if (autoSeed && state.courses.length === 0) {
-    await ensureDemoCourse({ open: true });
+  const example = session?.email?.toLowerCase() === DEFAULT_DEMO_ACCOUNT.email;
+  if (autoSeed && (example || state.courses.length === 0)) {
+    await ensureDemoCourses({ open: !example, includeLogic: example });
   }
 }
 
 async function completeSignIn(account) {
   const session = { email: account.email, name: account.name || 'Example' };
   saveAuthSession(session);
+  if (account.email.toLowerCase() === DEFAULT_DEMO_ACCOUNT.email) showView('courses');
   await enterWorkspaceAfterAuth(session, { autoSeed: true });
   showToast(t('Signed in as {name}').replace('{name}', () => session.name));
 }
@@ -2745,16 +2771,53 @@ async function init() {
   }
 }
 
-async function ensureDemoCourse({ open = true, triggerBtn = null } = {}) {
-  if (state.loadingSample || state.importAbort || !state.backend) return;
-  const demoNames = new Set(['en', 'ms', 'zh'].map((lang) => workspaceText('CS101 · Algorithms & Data Structures', lang)));
-  const legacyNames = new Set(['en', 'ms', 'zh'].map((lang) => workspaceText('Sample Course · Structured Revision', lang)));
-  const existing = state.courses.find(({ name }) => demoNames.has(name) || legacyNames.has(name));
-  if (existing) {
-    if (open) await openCourse(existing.id);
-    return;
+function findDemoCourse(preset) {
+  const names = [preset.name,preset.legacyName].filter(Boolean).flatMap(name=>['en','ms','zh'].map(lang=>workspaceText(name,lang)));
+  return state.courses.find(({name})=>names.includes(name));
+}
+
+function installedDemoIds() {
+  try {
+    const ids = JSON.parse(localStorage.getItem(DEMO_CATALOG_KEY) ?? '[]');
+    return new Set(Array.isArray(ids)?ids:[]);
+  } catch { return new Set(); }
+}
+
+async function importDemoCourse(preset) {
+  const files = await Promise.all(preset.materials.map(async ([name,asset])=>{
+    const response = await fetch(`/samples/demo-course/${asset}`);
+    if (!response.ok) throw new Error(`Failed to fetch sample (${response.status})`);
+    return {name,bytes:new Uint8Array(await response.arrayBuffer())};
+  }));
+  if (els.app.hidden) return null;
+  let result;
+  try {
+    result=await importFiles(state.backend,null,files,{newCourseName:preset.name,rejectDuplicateCourseName:true});
+  } catch (error) {
+    if (error.name !== 'DuplicateCourseName') throw error;
+    await refreshCourses();
+    return findDemoCourse(preset)?.id ?? null;
   }
-  clearError();
+  await refreshCourses();
+  for (const {fileName,hash,activeHash,instanceId} of [...result.imported,...result.reused]) {
+    if (hash===activeHash) queueExtraction({courseId:result.courseId,fileName,activeHash,instanceId});
+  }
+  return result.courseId;
+}
+
+let preparedDemoNotes;
+async function prepareDemoProgress(courseId,reset=false){
+  const map=await buildCourseMap(state.backend,courseId);
+  preparedDemoNotes??=fetch('/samples/demo-course/prepared-analysis.json').then(response=>response.ok?response.json():{}).catch(()=>({}));
+  if(await seedDemoProgress({storage:courseAIStorage,map,language:state.language,reset,prepared:await preparedDemoNotes,
+    loadPages:({courseId,fileName,hash})=>listExtractedPages(state.backend,courseId,fileName,hash)})){
+    await lessonWorkspace.reloadSavedCourse(courseId);
+  }
+}
+
+async function ensureDemoCourses({ open = true, includeLogic = true, triggerBtn = null } = {}) {
+  if (state.loadingSample || state.importAbort || !state.backend) return;
+  const installed = installedDemoIds();
   state.loadingSample = true;
   const prevBtnText = triggerBtn ? triggerBtn.textContent : '';
   if (triggerBtn) {
@@ -2762,31 +2825,34 @@ async function ensureDemoCourse({ open = true, triggerBtn = null } = {}) {
     triggerBtn.textContent = t('Setting up demo course…');
   }
   try {
-    const sampleFiles = [
-      ['Lecture 01 - Arrays, Hash Tables & Big-O.pdf', '/samples/demo-course/Lecture-01-Arrays-Hash-Tables-Big-O.pdf'],
-      ['Lab 01 - Hashing & Two-Sum Practice.pdf', '/samples/demo-course/Lab-01-Hashing-Two-Sum-Practice.pdf'],
-      ['Lecture 02 - Binary Search & Recursion.pdf', '/samples/demo-course/Lecture-02-Binary-Search-Recursion.pdf'],
-    ];
-    const files = await Promise.all(sampleFiles.map(async ([name, url]) => {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`Failed to fetch sample (${response.status})`);
-      return { name, bytes: new Uint8Array(await response.arrayBuffer()) };
-    }));
-    const newCourseName = t('CS101 · Algorithms & Data Structures');
-    const result = await importFiles(state.backend, null, files, { newCourseName, rejectDuplicateCourseName: true });
-    await refreshCourses();
-    if (els.app.hidden || !state.courses.some(({ id }) => id === result.courseId)) return;
-    state.importIndex = { courseId: result.courseId, saved: result.count, commit: result, materials: new Map() };
-    for (const { fileName, hash, activeHash, instanceId } of [...result.imported, ...result.reused]) {
-      if (hash !== activeHash) continue;
-      const entry = { courseId: result.courseId, fileName, activeHash, instanceId };
-      state.importIndex.materials.set(fileName, { ...entry, status: 'queued' });
-      queueExtraction(entry);
+    let first = null, added = false;
+    for (const preset of includeLogic ? DEMO_COURSES : DEMO_COURSES.slice(0,1)) {
+      const existing = findDemoCourse(preset);
+      if (existing) {
+        first ??= existing.id;
+        installed.add(preset.id);
+        continue;
+      }
+      // Refresh adds newly introduced demos once, while an explicit Example action can restore a removed demo.
+      if ((!triggerBtn && installed.has(preset.id)) || els.app.hidden) continue;
+      try {
+        const id = await importDemoCourse(preset);
+        if (!id) continue;
+        first ??= id;
+        added = true;
+        installed.add(preset.id);
+      } catch (error) { showError(error.message); }
     }
-    renderImportCourses(result.courseId);
-    if (open) await openCourse(result.courseId, { imported: true });
+    try { localStorage.setItem(DEMO_CATALOG_KEY,JSON.stringify([...installed])); } catch {}
+    if (open && first && !els.app.hidden) await openCourse(first,{imported:added});
     await drainExtractionQueue();
-    showToast(t('Sample course ready'));
+    if(state.authSession?.email?.toLowerCase()===DEFAULT_DEMO_ACCOUNT.email){
+      for(const preset of DEMO_COURSES){
+        const course=findDemoCourse(preset);
+        if(course)await prepareDemoProgress(course.id);
+      }
+    }
+    if (added) showToast(t('Sample course ready'));
   } catch (error) {
     showError(error.message);
   } finally {
@@ -2799,7 +2865,7 @@ async function ensureDemoCourse({ open = true, triggerBtn = null } = {}) {
 }
 
 async function trySampleCourse(triggerBtn) {
-  return ensureDemoCourse({ open: true, triggerBtn });
+  return ensureDemoCourses({ open: true, triggerBtn });
 }
 
 els.language.value = state.language;
@@ -3076,9 +3142,7 @@ if (IS_REAL_BROWSER) {
 $('auth-tab-login')?.addEventListener?.('click', () => setAuthMode('login'));
 $('auth-tab-register')?.addEventListener?.('click', () => setAuthMode('register'));
 $('auth-sign-out')?.addEventListener?.('click', signOut);
-$('auth-demo-quick')?.addEventListener?.('click', () => {
-  void completeSignIn(DEFAULT_DEMO_ACCOUNT);
-});
+$('auth-demo-quick')?.addEventListener?.('click', () => completeSignIn(DEFAULT_DEMO_ACCOUNT));
 $('auth-form')?.addEventListener?.('submit', (event) => {
   event.preventDefault();
   setAuthError('');
