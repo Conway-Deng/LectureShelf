@@ -6,8 +6,8 @@ const copies = {
     steps: [
       ['Add your first materials', 'Drop lecture slides, lab sheets or notes into Import. Check where they will go and confirm to start indexing.'],
       ['See how a course is organized', 'Add materials from My courses to start a course, or add them inside an existing course. AI organization is available when configured and you allow it.'],
-      ['Choose how to study', '{Teacher materials} keeps the original files together. {Topics} groups study concepts and links back to the material.'],
-      ['Try a practice question', 'Open a topic and choose {Quiz me}. Save your answer, check its sources, and see what is left in Progress.'],
+      ['Choose how to study', '{Materials} keeps your original files together with search and original reader. {Course outline} groups AI lessons and links back to the exact source.'],
+      ['Try a practice question', 'Open a lesson and choose {Lesson practice}, or press Ctrl+K anytime to search across your course and track progress.'],
     ],
   },
   ms: {
@@ -15,8 +15,8 @@ const copies = {
     steps: [
       ['Tambah bahan pertama', 'Seret slaid, latihan makmal atau nota ke ruang Import. Semak kursus sasaran dan sahkan untuk mula mengindeks.'],
       ['Lihat cara kursus disusun', 'Tambah bahan dari Kursus saya untuk memulakan kursus, atau tambahkannya dalam kursus sedia ada. Susunan AI memerlukan tetapan dan izin anda.'],
-      ['Pilih cara belajar', '{Teacher materials} menghimpunkan fail asal. {Topics} menyusun konsep dan pautan kepada bahan sumber.'],
-      ['Cuba soalan latihan', 'Buka topik dan pilih {Quiz me}. Simpan jawapan, semak sumbernya dan lihat baki dalam Kemajuan.'],
+      ['Pilih cara belajar', '{Materials} menghimpunkan fail asal dengan carian dan pembaca asal. {Course outline} menyusun pelajaran AI dan pautan kepada sumber tepat.'],
+      ['Cuba soalan latihan', 'Buka pelajaran dan pilih {Lesson practice}, atau tekan Ctrl+K bila-bila masa untuk mencari merentasi kursus dan menjejak kemajuan.'],
     ],
   },
   zh: {
@@ -24,8 +24,8 @@ const copies = {
     steps: [
       ['添加第一批课件', '把讲义、实验或笔记拖到导入页，核对所属课程后，确认并开始索引。'],
       ['看看课程如何整理', '从「我的课程」添加会新建课程，也可以在已有课程里继续添加。启用 AI 整理后，可在导入时选择是否授权。'],
-      ['选择学习视图', '「{Teacher materials}」保留原始资料。「{Topics}」按概念组织内容，并提供原文链接。'],
-      ['做一道练习', '打开一个知识点，点「{Quiz me}」。保存答案、对照原文，再在「学习进度」查看下一步。'],
+      ['选择学习视图', '「{Materials}」保留原始课件、全文检索与原件阅读；「{Course outline}」按课次整理 AI 知识点并提供原文定位。'],
+      ['做一道练习', '打开课程目录里的「{Lesson practice}」，或随时按 Ctrl+K 全文搜索，并在「学习进度」查看掌握情况。'],
     ],
   },
 };
@@ -70,7 +70,7 @@ export function installCourseTour(doc = document, storage) {
     const [heading, description] = text.steps[page];
     title.textContent = heading;
     const locale = language.value;
-    const names = Object.fromEntries(['Teacher materials', 'Topics', 'Quiz me'].map(key => [key, workspaceText(key, locale)]));
+    const names = Object.fromEntries(['Materials', 'Course outline', 'Lesson practice'].map(key => [key, workspaceText(key, locale)]));
     body.textContent = description.replace(/\{([^{}]+)\}/gu, (_, key) => names[key] ?? key);
     count.textContent = (page + 1) + ' / ' + targets.length;
     progress.value = page + 1;
@@ -88,7 +88,7 @@ export function installCourseTour(doc = document, storage) {
   }
 
   function open() {
-    if (dialog.open) return;
+    if (dialog.open) dialog.close();
     page = 0;
     dialog.showModal();
     render();

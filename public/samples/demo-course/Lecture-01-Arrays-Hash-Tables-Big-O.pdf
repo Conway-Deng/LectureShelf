@@ -1,0 +1,160 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 4 /Kids [6 0 R 8 0 R 10 0 R 12 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 2459 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (CS101  |  Lecture 01: Arrays, Hash Tables & Big-O) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 1 / 4) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (SECTION 1.1  ·  ASYMPTOTIC COMPLEXITY) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Big-O Notation & Growth Rates) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (Big-O notation describes an upper bound on how the running time or memory usage of) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td (an algorithm grows relative to input size n as n approaches infinity.) Tj ET
+q 0.933 0.949 1.000 rg 0.78 0.82 0.99 RG 0.8 w 52 579 508 49 re B Q
+q 0.310 0.275 0.898 rg 52 579 3.5 49 re f Q
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 611 Td (Definition: f\(n\) = O\(g\(n\)\) if there exist constants c > 0 and n0 >= 1 such that) Tj ET
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 595.5 Td (0 <= f\(n\) <= c * g\(n\) for all n >= n0. Constant factors and lower-order terms are dropped.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 561 Td (Common Time Complexities \(Ordered Fastest to Slowest\)) Tj ET
+q 0.961 0.965 0.976 rg 0.86 0.88 0.92 RG 0.8 w 52 437.5 508 117.5 re B Q
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 539 Td (Complexity   Name          Typical Operation) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 524.5 Td (----------   -----------   -------------------------------------------) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 510 Td (O\(1\)         Constant      Array index lookup arr[i], hash bucket read) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 495.5 Td (O\(log n\)     Logarithmic   Binary search on a sorted array of size n) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 481 Td (O\(n\)         Linear        Single pass linear scan, two-pointer sweep) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 466.5 Td (O\(n log n\)   Linearithmic  Merge sort, heap sort, optimal comparison sort) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 452 Td (O\(n^2\)       Quadratic     Nested loops comparing all pairs \(i, j\)) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 423.5 Td (Example: 3n^2 + 12n + 50 simplifies to O\(n^2\) because n^2 dominates as n grows large.) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf Demo Course  |  Source-grounded CS101 Study Material) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 2108 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (CS101  |  Lecture 01: Arrays, Hash Tables & Big-O) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 2 / 4) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (SECTION 1.2  ·  CONTIGUOUS MEMORY) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Static Arrays vs Dynamic Arrays) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (A static array stores elements contiguously in memory, so random access at index i) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td (takes O\(1\) time via base_address + i * element_size.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 612 Td (Dynamic Array Resizing & Amortized Cost) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 594 Td (-  Inserting or deleting at the middle \(index 0..k\) shifts subsequent items, costing O\(n\).) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 578 Td (-  Dynamic arrays double capacity \(2x\) when full, copying n items in an O\(n\) resize step.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 562 Td (-  Because resizing happens exponentially rarely, appending to the end costs O\(1\) amortized time.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 546 Td (-  Warning: Growing by a fixed constant \(+10 slots\) causes O\(n^2\) total cost over n appends!) Tj ET
+q 0.961 0.965 0.976 rg 0.86 0.88 0.92 RG 0.8 w 52 447.5 508 88.5 re B Q
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 520 Td (append\(x\):) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 505.5 Td (  if size == capacity:) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 491 Td (    allocate new_buffer of size \(2 * capacity\)   // O\(n\) copy once every n pushes) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 476.5 Td (  buffer[size] = x                               // O\(1\) typical fast path) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 462 Td (  size += 1) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf Demo Course  |  Source-grounded CS101 Study Material) Tj ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 11 0 R >>
+endobj
+11 0 obj
+<< /Length 1910 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (CS101  |  Lecture 01: Arrays, Hash Tables & Big-O) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 3 / 4) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (SECTION 1.3  ·  HASHING & COLLISIONS) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Hash Tables & Load Factor) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (A hash table maps each key k to a bucket index h\(k\) mod m inside an array of size m.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td (When two distinct keys map to the same bucket index, a hash collision occurs.) Tj ET
+q 0.933 0.949 1.000 rg 0.78 0.82 0.99 RG 0.8 w 52 579 508 49 re B Q
+q 0.310 0.275 0.898 rg 52 579 3.5 49 re f Q
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 611 Td (Load Factor: alpha = n / m, where n is the number of stored keys and m is bucket count.) Tj ET
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 595.5 Td (Hash tables typically rehash into a 2x larger array when alpha exceeds 0.75.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 561 Td (Two Core Collision Resolution Strategies) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 543 Td (-  Separate Chaining: Each bucket holds a linked list or small dynamic array of entries.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 527 Td (-  Open Addressing \(Linear Probing\): Probe \(h\(k\) + i\) mod m until an empty slot is found.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 511 Td (-  With a uniform hash function and bounded load factor alpha <= 0.75, average lookup,) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 495 Td (-  insertion, and deletion all run in O\(1\) expected time.) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf Demo Course  |  Source-grounded CS101 Study Material) Tj ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 13 0 R >>
+endobj
+13 0 obj
+<< /Length 1590 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (CS101  |  Lecture 01: Arrays, Hash Tables & Big-O) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 4 / 4) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (SECTION 1.4  ·  PITFALLS & TRADE-OFFS) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Worst-Case O\(n\) Collisions & Rehashing) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (Even though average hash table lookup is O\(1\), worst-case lookup degrades to O\(n\)) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td (when a poor hash function or adversarial keys place every key in the same bucket.) Tj ET
+BT /F2 12 Tf 0.094 0.094 0.106 rg 52 612 Td (Primary Clustering vs Order Preservation) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 594 Td (-  Linear probing suffers from primary clustering: long contiguous runs of occupied slots grow faster.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 578 Td (-  Deleting from an open-addressed table requires marking a slot as DELETED \(tombstone\),) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 562 Td (-  otherwise searches for keys further down the probe sequence would stop prematurely.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 546 Td (-  Standard hash tables do NOT maintain sorted order; range queries or min/max require a tree.) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf Demo Course  |  Source-grounded CS101 Study Material) Tj ET
+endstream
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000135 00000 n 
+0000000205 00000 n 
+0000000280 00000 n 
+0000000348 00000 n 
+0000000494 00000 n 
+0000003005 00000 n 
+0000003151 00000 n 
+0000005311 00000 n 
+0000005459 00000 n 
+0000007422 00000 n 
+0000007570 00000 n 
+trailer
+<< /Size 14 /Root 1 0 R >>
+startxref
+9213
+%%EOF

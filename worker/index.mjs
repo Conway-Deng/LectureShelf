@@ -1,3 +1,5 @@
+import { isCourseAI } from '../src/shelf-lesson-contract.mjs';
+import { COURSE_AI_BODY_BYTES, ASSISTANT_BODY_BYTES } from '../src/shelf-organization-wire.mjs';
 import {
   MAX_BODY_BYTES, REQUEST_WINDOW_MS, TUTOR_API, parseTutorRequest, parseTutorResult, tutorResult,
 } from '../src/shelf-tutor-contract.mjs';
@@ -94,7 +96,8 @@ export default {
       return fallback('content_type', 415);
     }
     try {
-      if (!await inviteMatches(env, request.headers.get('X-Tutor-Invite'))) return fallback('invite', 403);
+      const publicCourseAI = organization && env.COURSE_AI_PUBLIC_ACCESS === 'true';
+      if (!publicCourseAI && !await inviteMatches(env, request.headers.get('X-Tutor-Invite'))) return fallback('invite', 403);
       if (organization) {
         const issue = organizationConfigIssue(env);
         if (issue) return fallback(issue, 503);
@@ -103,11 +106,11 @@ export default {
         }
         if (readiness) return json({ status: 'ready' });
       }
-      const value = await readBoundedJson(request, MAX_BODY_BYTES);
+      const value = await readBoundedJson(request, organization ? COURSE_AI_BODY_BYTES : MAX_BODY_BYTES);
       if (value && (organization ? !hasOrganizationConsent(value)
         : value.consent?.accepted === false || !value.consent)) return fallback('consent', 403);
       const input = organization ? parseOrganizationRequest(value) : parseTutorRequest(value);
-      if (!input || Math.abs(Date.now() - input.issuedAt) > REQUEST_WINDOW_MS) return fallback('invalid_request', 400);
+      if (!input || (organization && input.study?.operation === 'assistant' && new TextEncoder().encode(JSON.stringify(value)).length > ASSISTANT_BODY_BYTES) || (organization && !isCourseAI(input.study) && new TextEncoder().encode(JSON.stringify(value)).length > MAX_BODY_BYTES) || Math.abs(Date.now() - input.issuedAt) > REQUEST_WINDOW_MS) return fallback('invalid_request', 400);
       const stub = env.TUTOR_LEDGER.get(env.TUTOR_LEDGER.idFromName('local-tutor'));
       const path = organization ? url.pathname : '/reserve';
       const grant = request.headers.get(ORGANIZATION_GRANT_HEADER);
@@ -134,6 +137,11 @@ export class TutorLedger {
       tokens INTEGER NOT NULL, state TEXT NOT NULL
     )`);
     this.sql.exec('CREATE INDEX IF NOT EXISTS tutor_requests_time ON tutor_requests(created_at)');
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS course_ai_requests (
+      id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, created_at INTEGER NOT NULL,
+      tokens INTEGER NOT NULL, state TEXT NOT NULL
+    )`);
+    this.sql.exec('CREATE INDEX IF NOT EXISTS course_ai_requests_time ON course_ai_requests(created_at)');
     this.sql.exec(`CREATE TABLE IF NOT EXISTS organization_consents (
       request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, grant_id TEXT NOT NULL, expires_at INTEGER NOT NULL
     )`);
@@ -152,10 +160,11 @@ export class TutorLedger {
       const issue = organizationConfigIssue(this.env);
       if (issue) return fallback(issue, 503);
     }
-    const value = await readBoundedJson(request, MAX_BODY_BYTES);
+    const value = await readBoundedJson(request, organization ? COURSE_AI_BODY_BYTES : MAX_BODY_BYTES);
     const input = organization ? parseOrganizationRequest(value) : parseTutorRequest(value);
-    if (!input) return fallback('invalid_request', 400);
-    const prepared = organization ? prepareOrganization(input) : prepareIlmu(input);
+    if (!input || (organization && input.study?.operation === 'assistant' && new TextEncoder().encode(JSON.stringify(value)).length > ASSISTANT_BODY_BYTES) || (organization && !isCourseAI(input.study) && new TextEncoder().encode(JSON.stringify(value)).length > MAX_BODY_BYTES)) return fallback('invalid_request', 400);
+    const modern = organization && isCourseAI(input.study);
+    const prepared = organization ? prepareOrganization(input, { analysisModel: this.env.COURSE_AI_ANALYSIS_MODEL }) : prepareIlmu(input);
     if (!prepared) return fallback('input_limit', 400);
     const [requestDigest, sourceDigest] = await Promise.all([
       fingerprint(organization ? [ORGANIZATION_API, input] : input),
@@ -171,7 +180,7 @@ export class TutorLedger {
           if (record) return record.fingerprint === requestDigest
             ? json({ grant: record.grant_id, expiresAt: record.expires_at }) : fallback('request_conflict', 409);
           const { count } = this.sql.exec('SELECT COUNT(*) AS count FROM organization_consents').one();
-          if (count >= LIMITS.dailyRequests) return fallback('quota', 429);
+          if (count >= (modern ? 128 : LIMITS.dailyRequests)) return fallback('quota', 429);
           const grant = crypto.randomUUID();
           const expiresAt = Math.min(now, input.issuedAt) + REQUEST_WINDOW_MS;
           if (expiresAt <= now) return fallback('invalid_request', 400);
@@ -186,9 +195,9 @@ export class TutorLedger {
       if (response) return response;
     }
     if (sourceDigest && !input.sources.length) return json(tutorResult(input, 'incomplete', null));
-    const admission = this.storage.transactionSync(() => this.reserve(input, requestDigest, sourceDigest, now, prepared.reserved));
+    const admission = this.storage.transactionSync(() => modern ? this.reserveCourseAI(input, requestDigest, now, prepared.reserved) : this.reserve(input, requestDigest, sourceDigest, now, prepared.reserved));
     if (admission?.reason) {
-      const status = admission.reason === 'quota' ? 429 : 409;
+      const status = ['quota','busy','emergency_budget'].includes(admission.reason) ? 429 : 409;
       return organization ? fallback(admission.reason, status) : unavailable(input, admission.reason, status);
     }
     if (admission?.offsets) {
@@ -201,7 +210,7 @@ export class TutorLedger {
       : await runIlmuMock(prepared, input, this.scenario, this.transport);
     // Unknown usage keeps the full reservation, including when the request timed out.
     this.storage.transactionSync(() => {
-      this.sql.exec('UPDATE tutor_requests SET state = ?, tokens = ? WHERE id = ?',
+      this.sql.exec(modern ? 'UPDATE course_ai_requests SET state = ?, tokens = ? WHERE id = ?' : 'UPDATE tutor_requests SET state = ?, tokens = ? WHERE id = ?',
         result ? 'complete' : 'uncertain', tokens ?? prepared.reserved, input.requestId);
       if (result?.outline) {
         this.sql.exec('UPDATE tutor_outlines SET offsets = ? WHERE course_id = ? AND revision = ?',
@@ -210,6 +219,26 @@ export class TutorLedger {
     });
     if (result) return json(result);
     return organization ? fallback(reason, 503) : unavailable(input, reason, 503);
+  }
+
+  reserveCourseAI(input, fingerprint, now, tokens) {
+    const id = input.requestId;
+    const [previous] = this.sql.exec('SELECT fingerprint, state FROM course_ai_requests WHERE id = ?', id).toArray();
+    if (previous) return { reason: previous.fingerprint !== fingerprint ? 'request_conflict' : previous.state === 'reserved' ? 'request_in_progress' : 'request_used' };
+    // A crashed reservation keeps its estimated charge; it is never silently replayed.
+    const { active } = this.sql.exec("SELECT COUNT(*) AS active FROM course_ai_requests WHERE state = 'reserved' AND created_at > ?", now - 180000).one();
+    if (active >= 3) return { reason: 'busy' };
+    const configured = this.env.COURSE_AI_TOTAL_TOKEN_LIMIT;
+    if (configured !== undefined && configured !== '' && (!/^\d+$/u.test(String(configured)) || !Number.isSafeInteger(Number(configured)))) return { reason: 'emergency_budget' };
+    const limit = Number(configured || 0);
+    if (limit > 0) {
+      const { total } = this.sql.exec('SELECT COALESCE(SUM(tokens),0) AS total FROM course_ai_requests').one();
+      if (total + tokens > limit) return { reason: 'emergency_budget' };
+    }
+    this.sql.exec('INSERT INTO course_ai_requests VALUES (?, ?, ?, ?, ?)', id, fingerprint, now, tokens, 'reserved');
+    // Consume this grant once admitted, leaving request identity in the ledger.
+    this.sql.exec('DELETE FROM organization_consents WHERE request_id = ?', id);
+    return null;
   }
 
   reserve(input, fingerprint, sourceDigest, now, tokens) {

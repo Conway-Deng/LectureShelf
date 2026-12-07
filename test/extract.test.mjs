@@ -23,6 +23,7 @@ import {
 } from '../src/shelf-extract.mjs';
 import { buildSamplePdf } from '../scripts/make-sample-pdf.mjs';
 import { openOoxml } from '../src/shelf-ooxml.mjs';
+import { extractPptxSlideMedia } from '../src/shelf-pptx.mjs';
 import { search } from '../src/shelf-search.mjs';
 import { buildCourseMap } from '../src/shelf-study.mjs';
 import { previewTutor } from '../src/shelf-tutor.mjs';
@@ -1083,4 +1084,32 @@ test('fixed public samples extract with exact expected anchors', async () => {
   assert.deepEqual(pdfPages.map((p) => p.text), EXPECTED_PDF_PAGES);
   assert.equal(mdPages.length, splitTextLines(new Uint8Array(md)).length);
   assert.equal(txtPages.length, splitTextLines(new Uint8Array(txt)).length);
+});
+
+test('PPTX slide media reader extracts bounded slide PNGs and ignores non-image/unsafe links', async () => {
+  const bytes = syntheticPptx();
+  const slide2Media = await extractPptxSlideMedia(bytes, 2);
+  assert.equal(slide2Media.length, 1);
+  assert.equal(slide2Media[0].name, 'image1.png');
+  assert.equal(slide2Media[0].mime, 'image/png');
+  assert.ok(slide2Media[0].bytes.byteLength > 20);
+  const slide3Media = await extractPptxSlideMedia(bytes, 3);
+  assert.deepEqual(slide3Media, []);
+});
+
+test('English CS101 demo course PDFs extract cleanly via pinned pdfjs-dist with expected pages', async () => {
+  const { backend, courseId } = await setupCourse();
+  const specs = [
+    ['Lecture-01-Arrays-Hash-Tables-Big-O.pdf', 4, /Big-O Notation/],
+    ['Lab-01-Hashing-Two-Sum-Practice.pdf', 2, /two_sum/],
+    ['Lecture-02-Binary-Search-Recursion.pdf', 3, /Binary Search/],
+  ];
+  for (const [name, expectedPages, pattern] of specs) {
+    const fileBytes = new Uint8Array(fs.readFileSync(path.join(root, 'public', 'samples', 'demo-course', name)));
+    const imported = await importBytes(backend, courseId, name, fileBytes);
+    await extractDocument(backend, courseId, imported.fileName, imported.hash, { pdfjsFactory: realPdfLoader });
+    const { pages } = await listExtractedPages(backend, courseId, imported.fileName, imported.hash);
+    assert.equal(pages.length, expectedPages, `${name} page count`);
+    assert.match(pages[0].text, pattern, `${name} page 1 content`);
+  }
 });

@@ -5,6 +5,7 @@ import { createLocalTutorServer } from '../server/local-tutor.mjs';
 import { lessonDraft, requestLesson, classNumber } from '../src/shelf-lesson-client.mjs';
 import { prepareOrganization } from '../src/shelf-organization-wire.mjs';
 import { LOCAL_STUDY_SESSION } from '../src/shelf-course-analysis.mjs';
+import { isKnowledgeTitle, parseLessonResult } from '../src/shelf-lesson-contract.mjs';
 
 const file = { courseId: 'original_logic', fileName: 'Lecture 1.pptx', hash: 'a'.repeat(64) };
 const phrase = 'A conjunction is true only if both operands are true.';
@@ -71,6 +72,16 @@ test('lesson batches are bounded, preserve source positions and keep true class 
   assert.equal(classNumber('COMP2067 Lecture 10 (Kweh).pptx'), 10);
   assert.equal(classNumber('COMP2067 Lab 1 (Kweh).docx'), 1);
   assert.equal(classNumber('Supplementary notes.docx'), null);
+});
+
+test('source positions are not surfaced as AI topics', () => {
+  for (const title of ['Paragraph 1', 'Slide 8', 'Perenggan 2', '第 1 页', '段落2']) assert.equal(isKnowledgeTitle(title), false);
+  assert.equal(isKnowledgeTitle('From implications to modus ponens'), true);
+  const { input } = lessonDraft(base);
+  const { schema, requestId, courseId, materialRevision, language } = input;
+  const bogus = { schema, requestId, courseId, materialRevision, language, title: 'Lecture', topics: [{ title: 'Paragraph 1',
+    explanation: 'A copied source label is not a concept.', evidence: { sourceId: 's1', quote: phrase } }], quiz: [], answer: '', evidence: [] };
+  assert.equal(parseLessonResult(bogus, input), null);
 });
 
 test('the loopback browser can analyze without an invite and a different origin cannot open a session', async (t) => {

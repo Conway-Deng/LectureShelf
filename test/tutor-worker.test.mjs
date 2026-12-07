@@ -226,6 +226,22 @@ test('organization is disabled by default and checks origin, invite, configurati
   assert.equal(rows().length, 0);
 });
 
+test('COURSE_AI_PUBLIC_ACCESS allows same-origin HTTPS organization without invite while guarding cross-origin and /api/tutor', async (t) => {
+  const { env, enableOrganization, send } = harness(t);
+  enableOrganization();
+  env.TUTOR_MODE = 'disabled';
+  env.COURSE_AI_PUBLIC_ACCESS = 'true';
+  const publicReady = await send(undefined, { path: ORGANIZATION_READINESS_API, invited: false });
+  assert.equal(publicReady.status, 200);
+  assert.deepEqual(await publicReady.json(), { status: 'ready' });
+  const crossOrigin = await send(undefined, { path: ORGANIZATION_READINESS_API, invited: false, headers: { Origin: 'https://elsewhere.invalid' } });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await crossOrigin.json()).reason, 'origin');
+  const legacyTutor = await send(payload(), { invited: false });
+  assert.equal(legacyTutor.status, 503);
+  assert.equal((await legacyTutor.json()).reason, 'disabled');
+});
+
 test('organization reserves once and sends only consented source data through fixed Flash', async (t) => {
   const { enableOrganization, organizationCalls, rows, outlines, send } = harness(t, {
     organizationTransport: (url, request) => organizationCompletion(url, request, (_wire, result, message) => {

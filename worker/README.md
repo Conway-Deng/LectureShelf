@@ -20,3 +20,17 @@ Set `TUTOR_MOCK_SCENARIO` before starting the local runner to simulate `400`, `4
 The approved live product model is `ilmu-glm-5.3-flash` through Worker-to-ILMU non-streaming Chat Completions at `https://api.ilmu.ai/v1/chat/completions`. Before enabling a live adapter, the owner must authorize the call, provision a dedicated server-only Worker Secret named `ILMU_PRODUCT_API_KEY`, confirm contest quota and billing eligibility, and manually confirm provider and evaluator access for the review period. Verify that the live path retains admission, consent, atomic quota, source validation, and the local fallback. The checked-in adapter runs in process and the checked-in Worker disables Tutor by default. Public release, learner trials, and contest submission require separate owner confirmation.
 
 External evidence is reserved for a separately authorized opt-in action. Its input is a public query entered explicitly by the user and an external-search consent record. Course context, private excerpts, and course references stay out of that request. Any future results use URL-labeled external evidence alongside separately identified course citations. The current application has no search transport or external-search route.
+
+## V6 course intelligence
+
+The existing `COURSE_ORGANIZATION_MODE=flash` feature switch enables both
+`analyze` (ilmu-glm-5.3) and `assistant` (ilmu-glm-5.3-flash). It is a legacy
+flag name, not a model override. Keep `ILMU_PRODUCT_API_KEY` server-side.
+The V6 operations use a separate SQLite request ledger: max 3 concurrent
+reservations, unique request IDs, bounded payloads and timeouts. No fixed daily
+request/token limit is applied to V6. Optional `COURSE_AI_TOTAL_TOKEN_LIMIT`
+is a cumulative emergency ceiling (0/unset means disabled); configure a finite
+ceiling and invite-only access for any publicly reachable preview. Legacy
+Tutor/organization operations retain their original admission rules. The
+upstream provider limits still apply. Unverified usage is conservatively
+recorded at reservation size. A real provider call must be verified locally.

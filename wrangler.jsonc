@@ -5,7 +5,9 @@
   "compatibility_date": "2026-12-01",
   "vars": {
     "TUTOR_MODE": "disabled",
-    "COURSE_ORGANIZATION_MODE": "disabled"
+    "COURSE_ORGANIZATION_MODE": "flash",
+    "COURSE_AI_PUBLIC_ACCESS": "true",
+    "COURSE_AI_TOTAL_TOKEN_LIMIT": "1000000"
   },
   "assets": {
     "directory": "./dist",

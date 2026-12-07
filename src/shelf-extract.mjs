@@ -597,6 +597,108 @@ function createPdfWorkerPort() {
   return { port, terminate, lifetime: lifetime.signal, removeListeners: () => listeners.abort() };
 }
 
+function drawPdfHighlight(ctx, viewport, items, highlightText) {
+  const normChars = [], itemIndices = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const str = items[idx]?.str;
+    if (!str) continue;
+    if (normChars.length && normChars.at(-1) !== ' ' && !/^\s/u.test(str)) {
+      normChars.push(' ');
+      itemIndices.push(-1);
+    }
+    for (const ch of str) {
+      if (/\s/u.test(ch)) {
+        if (normChars.length && normChars.at(-1) !== ' ') {
+          normChars.push(' ');
+          itemIndices.push(idx);
+        }
+      } else {
+        normChars.push(ch);
+        itemIndices.push(idx);
+      }
+    }
+    if (items[idx]?.hasEOL && normChars.length && normChars.at(-1) !== ' ') {
+      normChars.push(' ');
+      itemIndices.push(-1);
+    }
+  }
+  if (normChars.at(-1) === ' ') { normChars.pop(); itemIndices.pop(); }
+  const normPage = normChars.join('');
+  const lowerPage = normPage.toLowerCase();
+  const normQuote = highlightText.trim().replace(/\s+/gu, ' ');
+  if (!normPage || !normQuote) return;
+
+  const matchedItems = new Set();
+  const markRange = (start, len) => {
+    for (let i = start; i < start + len; i++) {
+      if (itemIndices[i] >= 0) matchedItems.add(itemIndices[i]);
+    }
+  };
+  let pos = normPage.indexOf(normQuote);
+  if (pos < 0) pos = lowerPage.indexOf(normQuote.toLowerCase());
+  if (pos >= 0) {
+    markRange(pos, normQuote.length);
+  } else {
+    const segments = highlightText.split(/[\r\n]+|(?<=[.!?。！？])\s+/u)
+      .map(s => s.trim().replace(/\s+/gu, ' '))
+      .filter(s => s.length >= 16);
+    for (const seg of segments) {
+      let sPos = normPage.indexOf(seg);
+      if (sPos < 0) sPos = lowerPage.indexOf(seg.toLowerCase());
+      if (sPos >= 0) markRange(sPos, seg.length);
+    }
+  }
+  if (!matchedItems.size) return;
+
+  const [a, b, c, d, e, f] = viewport.transform;
+  const toCanvas = (x, y) => [a * x + c * y + e, b * x + d * y + f];
+  const boxes = [];
+  for (const idx of matchedItems) {
+    const item = items[idx];
+    const t = item?.transform;
+    if (!Array.isArray(t) || t.length < 6 || !t.every(Number.isFinite)) continue;
+    const baseLen = Math.hypot(t[0], t[1]);
+    const upLen = Math.hypot(t[2], t[3]);
+    const dx = baseLen ? t[0] / baseLen : 1, dy = baseLen ? t[1] / baseLen : 0;
+    const ux = upLen ? t[2] / upLen : -dy, uy = upLen ? t[3] / upLen : dx;
+    const uw = Number.isFinite(item.width) && item.width > 0 ? item.width : Math.max(4, (item.str?.length || 1) * (upLen || 8) * 0.5);
+    const uh = Number.isFinite(item.height) && item.height > 0 ? item.height : (upLen || baseLen || 10);
+    const tx = t[4], ty = t[5];
+    const corners = [
+      toCanvas(tx - ux * uh * 0.2, ty - uy * uh * 0.2),
+      toCanvas(tx + dx * uw - ux * uh * 0.2, ty + dy * uw - uy * uh * 0.2),
+      toCanvas(tx + ux * uh * 0.95, ty + uy * uh * 0.95),
+      toCanvas(tx + dx * uw + ux * uh * 0.95, ty + dy * uw + uy * uh * 0.95),
+    ];
+    const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
+    const x = Math.min(...xs) - 2, y = Math.min(...ys) - 2;
+    const w = Math.max(...xs) - Math.min(...xs) + 4, h = Math.max(...ys) - Math.min(...ys) + 4;
+    if (w > 0 && h > 0) boxes.push({ x, y, r: x + w, b: y + h });
+  }
+  boxes.sort((u, v) => Math.abs(u.y - v.y) < 4 ? u.x - v.x : u.y - v.y);
+  const merged = [];
+  for (const box of boxes) {
+    const prev = merged.at(-1);
+    if (prev && Math.abs(prev.y - box.y) < 5 && Math.abs(prev.b - box.b) < 5 && box.x <= prev.r + 14) {
+      prev.x = Math.min(prev.x, box.x);
+      prev.y = Math.min(prev.y, box.y);
+      prev.r = Math.max(prev.r, box.r);
+      prev.b = Math.max(prev.b, box.b);
+    } else {
+      merged.push({ ...box });
+    }
+  }
+  ctx.save();
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.36)';
+  ctx.strokeStyle = 'rgba(217, 119, 6, 0.7)';
+  ctx.lineWidth = 1.5;
+  for (const box of merged) {
+    ctx.fillRect(box.x, box.y, box.r - box.x, box.b - box.y);
+    ctx.strokeRect(box.x, box.y, box.r - box.x, box.b - box.y);
+  }
+  ctx.restore();
+}
+
 export async function loadPdfDocument(courseId, fileName, hash, getBytes, {
   importModule = null, signal = null, registerDisposal = null,
 } = {}) {
@@ -651,7 +753,7 @@ export async function loadPdfDocument(courseId, fileName, hash, getBytes, {
     return {
       task,
       numPages: async () => pdf.numPages,
-      renderPage: async (number, canvas, { signal: renderSignal } = {}) => {
+      renderPage: async (number, canvas, { signal: renderSignal, highlightText = '' } = {}) => {
         const active = signal && renderSignal ? AbortSignal.any([signal, renderSignal]) : renderSignal ?? signal;
         const page = await abortAware(watchWorker(pdf.getPage(number)), active);
         if (active?.aborted) throw cancellationError();
@@ -669,6 +771,17 @@ export async function loadPdfDocument(courseId, fileName, hash, getBytes, {
           await abortAware(watchWorker(render.promise), active);
         } finally {
           active?.removeEventListener('abort', cancel);
+        }
+        const quote = typeof highlightText === 'string' ? highlightText.trim() : '';
+        if (quote && typeof page.getTextContent === 'function' && Array.isArray(viewport.transform)) {
+          try {
+            const content = await abortAware(watchWorker(page.getTextContent()), active);
+            if (!active?.aborted && Array.isArray(content?.items)) {
+              drawPdfHighlight(canvasContext, viewport, content.items, quote);
+            }
+          } catch {
+            // Highlighter is visual enhancement only; never fail page rendering.
+          }
         }
       },
       getPage: async (n) => {

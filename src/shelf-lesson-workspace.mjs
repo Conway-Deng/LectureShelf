@@ -1,452 +1,872 @@
-import { classNumber, courseLessonPages, lessonDraft, requestLesson } from './shelf-lesson-client.mjs';
+import { ANALYSIS_SCHEMA, ANALYSIS_RECORD, orderedAnalysisFiles, topicText, allChunks, analysisDraft, analysisRetryPlan, assistantDraft, blankAnalysis, clip, fileIdentity, groupLessons, mergeAnalysis, mainTopics, sendCourseAI, topicIdentity } from './shelf-course-engine.mjs';
+import { practiceKey, parsePractice, parseGrade, gradeObjective, practicePrompt, gradePrompt, verifiedVariant } from './shelf-practice.mjs';
+import { createCourseStore } from './shelf-course-store.mjs';
 
-const emptyLesson = () => ({ title: '', topics: [], quiz: [], next: 0, total: 0, done: [] });
-const topicKey = title => title.normalize('NFKC').trim().toLowerCase();
-const storagePrefix = 'lectureshelf:lesson:1:';
-const outlinePrefix = 'lectureshelf:outline:1:';
-const permissionPrefix = 'lectureshelf:course-ai:1:';
-
-function mergeBy(previous, additions, identify) {
-  const seen = new Set(previous.map(identify));
-  return [...previous, ...additions.filter(value => {
-    const key = identify(value);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  })];
-}
+const consentText = 'Allow course AI? All extractable text from current and future course materials, plus your questions, will be sent to ILMU. Originals remain on this device. You can pause AI at any time.';
+const emptyChat = () => [];
+const isComplete = value => value.total > 0 && value.next === value.total;
 
 export function createLessonWorkspace({ getScope, loadPages, openSource, openOriginal, onProgress, onSelection,
-  onFileTopics, t, locationText }) {
+  onFileTopics, onKnowledge = () => {}, onError = () => {}, getSplitView = () => false, isPublicAIReady = () => false, onOpenTopic = null, onOpenAISettings = null, storage = createCourseStore(), t, locationText }) {
   const get = id => document.getElementById(id);
-  const nodes = Object.fromEntries(['lesson-coach', 'lesson-title', 'lesson-intro', 'lesson-run', 'lesson-original', 'lesson-status',
-    'lesson-topics', 'lesson-detail', 'lesson-quiz', 'lesson-quiz-title', 'lesson-outline', 'lesson-progress',
-    'lesson-outline-start', 'lesson-outline-status', 'lesson-auto-status', 'lesson-auto-stop',
-    'lesson-bot', 'lesson-bot-context', 'lesson-bot-toggle', 'lesson-bot-minimize', 'lesson-bot-form', 'lesson-bot-question', 'lesson-bot-answer']
-    .map(id => [id, get(id)]));
-  const memory = new Map();
-  const outlines = new Map();
-  const outlining = new Set();
-  const permissions = new Map();
-  const deferred = new Map();
-  let timer = null, timerKey = null;
-  let selected = null, activeTopic = null, version = 0, pending = false, askPending = false, notice = '';
+  const ids = ['lesson-coach','lesson-title','lesson-intro','lesson-run','lesson-original','lesson-knowledge','lesson-status',
+    'lesson-index','lesson-topics','lesson-detail','lesson-chat-form','lesson-chat-question','lesson-chat-submit',
+    'lesson-quiz','lesson-quiz-title','lesson-outline','lesson-progress','lesson-outline-start',
+    'lesson-auto-stop','lesson-whats-new','lesson-bot','lesson-bot-context','lesson-bot-toggle','lesson-bot-minimize',
+    'lesson-bot-expand','lesson-bot-form','lesson-bot-question','lesson-bot-answer','lesson-bot-send','lesson-bot-stop','lesson-bot-status',
+    'lesson-ai-access','lesson-ai-invite','lesson-ask-material','lesson-bot-scope','lesson-course-notice'];
+  const nodes = Object.fromEntries(ids.map(id => [id,get(id)]));
+  const courses = new Map(), loading = new Map(), deleted = new Set(), manual = new Map(), failures = new Map(), waiting = new Map();
+  const chats = new Map(), consecutiveFailures = new Map();
+  let chatScope = 'course';
+  let selected = null, activeTopic = null, timer = null, running = null;
+  const expandedGroups=new Set(); let practice=null; const practiceBusy=new Map();
+  const groups=()=>groupLessons(getScope().map?.files||[],read);
+  const groupFor=file=>groups().find(g=>g.materials.some(m=>fileIdentity(m.file)===fileIdentity(file)));
+  const groupKey=g=>JSON.stringify([getScope().courseId,g.number]);
+  const groupTopics=g=>g.materials.flatMap(({file,info})=>visibleTopics(info).map(topic=>({file,topic})));
+  const choose=(file,topic)=>{practice=null;newSelection(file,false);showTopic(topic);renderOutline();};
+  const expandedTopics = new Set(), expandedMaterials = new Set(), topicLanguages = new Map();
+  const language = () => getScope().language;
+  let lastLanguage=language();
+  function syncLanguage(){if(lastLanguage!==language()){topicLanguages.clear();lastLanguage=language();}}
+  const localTopic = topic => topicText(topic,language());
+  const uiKey = (file,topic,area) => JSON.stringify([area,file.courseId,fileIdentity(file),topic ? topicIdentity(topic) : '']);
+  const node = (tag, text = '') => { const el = document.createElement(tag); el.textContent = text; return el; };
+  const action = (label, run) => { const button = node('button',label); button.type='button'; button.className='secondary'; button.addEventListener('click',run); return button; };
+  const activeScope = id => { const scope = getScope(); return scope.courseId === id && scope.map?.courseId === id ? scope : null; };
+  const cached = id => courses.get(id);
+  const read = file => cached(file.courseId)?.files.get(fileIdentity(file)) ?? blankAnalysis(getScope().language);
+  const activeFile = () => { const {courseId,map} = getScope(); return selected?.courseId === courseId ? map?.files.find(f=>fileIdentity(f)===fileIdentity(selected)) ?? null : null; };
+  const courseChat = id => cached(id)?.chat ?? [];
+  const permitted = id => cached(id)?.permission === 'auto';
+  const failKey = file => `${file.courseId}:${fileIdentity(file)}`;
+  const failure = file => failures.get(failKey(file));
+  const canFocusFile = file => file?.status==='indexed';
+  const visibleTopics = lesson => mainTopics(lesson.topics);
+  function focusMaterial(topic = null) { if (topic) activeTopic=topic; chatScope='material'; nodes['lesson-bot'].open=true; render(); nodes['lesson-bot-question'].focus?.(); }
+  const textStatus = reason => t(({busy:'AI is busy. Retry when the current request finishes.',provider_rate_limit:'ILMU is rate limiting requests. Retry later.',provider_auth:'AI access could not be verified. Check the server access configuration.',invite:'An access code is required for this shared preview.',emergency_budget:'The server emergency budget has been reached.',disabled:'AI is not enabled on this server.',local_session:'Local AI backend is not running. Use npm start with ILMU API configured, or continue reading & searching locally.',missing_secret:'ILMU API key is not configured on this server. Local reading and search remain available.',ledger_unavailable:'AI usage ledger is unavailable on this server.',no_indexed_text:'No indexed text is available for analysis.',invalid_response:'AI returned an invalid or unverified result. Retry this part.',timeout:'AI response timed out. Saved analysis is kept.',response_truncated:'The AI response was incomplete. Saved analysis is kept.',provider_context:'The provider could not accept this amount of text.',provider_bad_request:'The provider rejected the request. Check the AI server configuration.',provider_unavailable:'AI provider is temporarily unavailable.',network:'Connection interrupted. Saved analysis is kept.',input_limit:'This material exceeds the request size limit.',storage:'Could not save AI progress. Analysis paused to avoid duplicate work.'})[reason] || 'AI could not finish. Your saved work and originals are available.');
+  const notify = id => { if (!deleted.has(id) && getScope().courseId === id) { render(); renderOutline(); renderProgress(); onFileTopics(); } };
 
-  const node = (tag, text = '') => {
-    const element = document.createElement(tag);
-    element.textContent = text;
-    return element;
-  };
-  const action = (label, run) => {
-    const button = node('button', label);
-    button.type = 'button';
-    button.className = 'secondary';
-    button.addEventListener('click', run);
-    return button;
-  };
-
-  const activeFile = () => {
-    const scope = getScope();
-    if (!selected || selected.courseId !== scope.courseId || !scope.map) return null;
-    return scope.map.files.find(file => file.fileName === selected.fileName && file.hash === selected.hash) ?? null;
-  };
-  const keyFor = (file, language = getScope().language) => storagePrefix + JSON.stringify([file.courseId, file.hash, file.fileName, language]);
-  function read(file) {
-    const key = keyFor(file);
-    if (!memory.has(key)) {
-      let data;
-      try { data = JSON.parse(globalThis.localStorage?.getItem(key) ?? 'null'); } catch { /* Local storage is optional. */ }
-      const snapshot = data && Array.isArray(data.topics) && Array.isArray(data.quiz) && Array.isArray(data.done)
-        && Number.isInteger(data.next) && Number.isInteger(data.total) ? data : emptyLesson();
-      memory.set(key, snapshot);
-    }
-    return memory.get(key);
+  async function hydrate(id) {
+    if (!id || deleted.has(id)) return null;
+    if (courses.has(id)) return courses.get(id);
+    if (loading.has(id)) return loading.get(id);
+    const work = (async () => {
+      try {
+        const rows = await storage.load(id);
+        if (deleted.has(id)) return null;
+        const data = { files: new Map(), chat: [], permission: null, practices:new Map() };
+        for (const row of rows) {
+          if (row.type === ANALYSIS_RECORD && row.value?.schema === ANALYSIS_SCHEMA && Array.isArray(row.value.topics) && Array.isArray(row.value.done)) data.files.set(row.id,row.value);
+          if (row.type === 'practice-v10') data.practices.set(row.id,row.value);
+          if (row.type === 'chat' && Array.isArray(row.value)) data.chat = row.value.map(turn => turn.status === 'pending' ? {...turn,status:'interrupted'} : turn);
+          if (row.type === 'permission' && row.id === 'full-text-v6' && row.value === 'auto') data.permission = 'auto';
+        }
+        courses.set(id,data);
+        notify(id);
+        return data;
+      } catch { waiting.set(id,'storage'); if(getScope().courseId===id) { render(); renderOutline(); } return null; }
+      finally { loading.delete(id); }
+    })();
+    loading.set(id,work);
+    return work;
   }
-  function save(file, value) {
-    const key = keyFor(file);
-    memory.set(key, value);
-    try { globalThis.localStorage?.setItem(key, JSON.stringify(value)); } catch { /* Keep the live session usable. */ }
+  async function permit(id, automatic = true) {
+    const data = await hydrate(id);
+    if (!data || deleted.has(id)) throw Error(t('Could not save AI progress. Analysis paused to avoid duplicate work.'));
+    await storage.put(id,'permission','full-text-v6','auto');
+    data.permission = 'auto'; waiting.delete(id); if (automatic) schedule();
   }
-
-  function permission(courseId) {
-    if (permissions.has(courseId)) return permissions.get(courseId);
-    try { return globalThis.localStorage?.getItem(permissionPrefix + courseId); }
-    catch { return null; }
+  async function revoke(id) {
+    if (!id) return;
+    const data = await hydrate(id);
+    if (data) data.permission = null;
+    manual.delete(id);
+    if (running?.courseId === id) running.controller.abort();
+    practiceBusy.get(id)?.abort();
+    chats.get(id)?.abort();
+    try { await storage.remove(id,'permission','full-text-v6'); } catch { onError(t('Could not save AI progress. Analysis paused to avoid duplicate work.')); }
+    notify(id);
   }
-
-  const permitted = courseId => ['manual', 'auto'].includes(permission(courseId));
-  function permit(courseId, automatic = false) {
-    const mode = automatic || permission(courseId) === 'auto' ? 'auto' : 'manual';
-    permissions.set(courseId, mode);
-    try { globalThis.localStorage?.setItem(permissionPrefix + courseId, mode); } catch { /* Keep permission for this session. */ }
-  }
-
-  function authorize(courseId) {
-    if (permitted(courseId)) return true;
-    if (!globalThis.confirm(t('Allow AI for this course? Selected text and your questions will be sent to ILMU. You can turn it off.'))) return false;
-    permit(courseId);
-    return true;
-  }
-
-  function revoke(courseId) {
-    permissions.delete(courseId);
-    try { globalThis.localStorage?.removeItem(permissionPrefix + courseId); } catch { /* Permission was session-only. */ }
-  }
-
-  function getOutline(key) {
-    if (!key) return null;
-    if (!outlines.has(key)) {
-      let cached;
-      try { cached = JSON.parse(globalThis.localStorage?.getItem(outlinePrefix + key) ?? 'null'); } catch { /* Use the current session. */ }
-      if (cached && Array.isArray(cached.topics) && Number.isInteger(cached.next) && Number.isInteger(cached.total)) outlines.set(key, cached);
-    }
-    return outlines.get(key);
-  }
-
-  function saveOutline(key, outline) {
-    outlines.set(key, outline);
-    try { globalThis.localStorage?.setItem(outlinePrefix + key, JSON.stringify({ ...outline, notice: '' })); } catch { /* Keep the current session. */ }
-  }
-
-  function current(capture) {
-    const file = activeFile();
-    return file && capture.version === version && keyFor(file) === capture.key;
-  }
-  function newSelection(file, analyze = true) {
-    version++;
-    selected = file;
-    activeTopic = null;
-    pending = askPending = false;
-    notice = '';
-    nodes['lesson-bot-question'].value = '';
-    nodes['lesson-bot-answer'].replaceChildren();
-    render();
-    onSelection();
-    if (analyze && file?.status === 'indexed' && permission(file.courseId) === 'auto' && !read(file).next
-        && !outlining.has(outlineKey())) return run();
-  }
-
-  function showTopic(item) {
-    activeTopic = item;
-    nodes['lesson-bot-answer'].replaceChildren();
-    render();
-  }
-
-  function cite(ref, capture) {
-    return action(`${t('Open source')} · ${locationText(ref)}`, () => {
-      if (current(capture)) return openSource(ref, () => current(capture));
+  async function askConsent() {
+    const dialog = get('ai-consent-dialog');
+    if (typeof dialog?.showModal !== 'function') return Boolean(globalThis.confirm(t(consentText)));
+    const confirmBtn = get('ai-consent-confirm');
+    const cancelBtn = get('ai-consent-cancel');
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        confirmBtn?.removeEventListener('click', onConfirm);
+        cancelBtn?.removeEventListener('click', onCancel);
+        dialog.removeEventListener('close', onClose);
+        if (dialog.open) dialog.close();
+        resolve(value);
+      };
+      const onConfirm = () => done(true);
+      const onCancel = () => done(false);
+      const onClose = () => done(false);
+      confirmBtn?.addEventListener('click', onConfirm);
+      cancelBtn?.addEventListener('click', onCancel);
+      dialog.addEventListener('close', onClose);
+      dialog.showModal();
+      confirmBtn?.focus?.();
     });
   }
-
+  async function authorize(id) {
+    const data = await hydrate(id);
+    if (!data) return false;
+    if (data.permission === 'auto') return true;
+    if (!await askConsent()) return false;
+    try { await permit(id,false); return true; } catch { waiting.set(id,'storage'); notify(id); return false; }
+  }
+  const publicPreview = () => Boolean(globalThis.location?.protocol === 'https:' && !['127.0.0.1','localhost'].includes(globalThis.location.hostname));
+  const needsInvite = () => publicPreview() && !invite() && !isPublicAIReady();
+  function invite() {
+    let value = nodes['lesson-ai-invite'].value.trim();
+    if (!value) try { value = sessionStorage.getItem('lectureshelf:preview-access') || ''; } catch {}
+    if (value) { try { sessionStorage.setItem('lectureshelf:preview-access',value); } catch {} }
+    return publicPreview() ? value : value;
+  }
+  const currentRef = ref => Boolean(ref && activeScope(ref.courseId)?.map.files.some(f=>f.fileName===ref.fileName && f.hash===ref.hash && f.status==='indexed'));
+  function cite(ref, returnToPractice, quote = '') {
+    const button = action(`${t('Open source')} · ${ref.fileName} · ${locationText(ref)}`, () => { if(currentRef(ref)) return openSource(ref,()=>currentRef(ref),returnToPractice,quote); });
+    button.disabled = !currentRef(ref);
+    if (button.disabled) button.textContent += ` · ${t('Source version no longer active')}`;
+    return button;
+  }
+  // Render generated text without injecting HTML. Fenced code, headings,
+  // simple bullet paragraphs and bold spans have readable formatting.
+  function rich(host, text) {
+    const parts = String(text || '').split(/(```[^\n]*\n[\s\S]*?```)/gu);
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      if (part.startsWith('```')) { host.append(node('pre',part.replace(/^```[^\n]*\n/u,'').replace(/```$/u,''))); continue; }
+      const lines = part.split(/\n\s*\n/u);
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const p = node('p');
+        const clean = line.replace(/^#{1,6}\s+/gmu,'').replace(/^[-*]\s+/gmu,'• ');
+        // Preserve technical backticks in inline code; use text nodes only.
+        const inline = clean.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/gu);
+        if (inline.length===1) p.textContent = clean;
+        else for (const token of inline) { if(!token) continue; const tag=token.startsWith('**')?'strong':token.startsWith('`')?'code':'span'; p.append(node(tag,tag==='strong'?token.slice(2,-2):tag==='code'?token.slice(1,-1):token)); }
+        host.append(p);
+      }
+    }
+  }
+  function newSelection(file, analyze = true, reader = false) {
+    const previous = file && selected?.courseId === file.courseId && fileIdentity(selected) === fileIdentity(file) ? activeTopic : null;
+    practice=null; selected = file;
+    activeTopic = previous ?? (file && !reader ? visibleTopics(read(file))[0] ?? null : null);
+    chatScope = canFocusFile(file) ? 'material' : 'course';
+    if(file){const group=groupFor(file);if(group){expandedGroups.clear();expandedGroups.add(groupKey(group));}}
+    if (!reader) onKnowledge();
+    render(); renderOutline(); onSelection();
+    if (analyze) schedule();
+  }
+  async function resumeLearning(courseId) {
+    if (!courseId) return;
+    await hydrate(courseId);
+    const scope=activeScope(courseId);
+    if (!scope) return;
+    const ordered=orderedAnalysisFiles(scope.map.files,read).filter(file=>file.status==='indexed');
+    let position;
+    try { position=JSON.parse(localStorage.getItem('lectureshelf:study-position:'+courseId)||'null'); } catch {}
+    const file=position&&ordered.find(entry=>fileIdentity(entry)===position[0]);
+    const topic=file&&visibleTopics(read(file)).find(entry=>topicIdentity(entry)===position[1]&&!read(file).done.includes(topicIdentity(entry)));
+    if(topic){choose(file,topic);return;}
+    for(const candidate of ordered){
+      const next=visibleTopics(read(candidate)).find(entry=>!read(candidate).done.includes(topicIdentity(entry)));
+      if(next){choose(candidate,next);return;}
+    }
+    if(ordered.length) newSelection(ordered[0],false);
+  }
+  function showTopic(topic) { activeTopic=topic; const file=activeFile(); if(file){expandedTopics.add(uiKey(file,topic,'study'));try{localStorage.setItem('lectureshelf:study-position:'+file.courseId,JSON.stringify([fileIdentity(file),topicIdentity(topic)]));}catch{}} onKnowledge(); render(); renderOutline(); }
+  function explainTopic(file,topic,lang=language()) {
+    newSelection(file,false); activeTopic=topic; focusMaterial(topic);
+    const title=topicText(topic,lang).title;
+    const question=lang==='zh'?`请用中文深入讲解「${title}」：1）先结合当前课件给出严谨定义与核心原理，2）再结合你的学科知识库补充具体示例或推导步骤、与相近概念的对比以及常见易错点。`:lang==='ms'?`Terangkan dalam bahasa Melayu topik ${title} secara mendalam: 1) terangkan definisi dan prinsip teras berpandukan bahan kuliah ini, 2) gabungkan pengetahuan bidang anda dengan contoh langkah demi langkah, perbandingan dengan konsep berkaitan, dan kesilapan lazim.`:`Explain in English the topic ${title} in depth: 1) ground the formal definition and core mechanism in this course material, and 2) integrate your broader domain knowledge with a concrete worked example or derivation, comparison with related concepts, and common pitfalls.`;
+    nodes['lesson-bot-question'].value=question;
+    if(!chats.has(file.courseId)) void ask(question);
+  }
+  function topicCard(file,topic,area) {
+    const key=uiKey(file,topic,area), li=node('li'), panel=node('div');
+    li.className='v8-topic'; panel.className='v8-topic-content';
+    let lang=topicLanguages.get(key) || language();
+    const label=topicText(topic,lang);
+    const button=action(label.title,()=>{if(area==='study')return;const open=!expandedTopics.has(key); if(open)expandedTopics.add(key);else expandedTopics.delete(key); panel.hidden=!open; button.setAttribute('aria-expanded',String(open));});
+    button.className='v8-topic-toggle'; if(area==='study')button.setAttribute('aria-disabled','true'); button.setAttribute('aria-expanded',String(expandedTopics.has(key)));
+    panel.hidden=!expandedTopics.has(key);
+    const langBar=node('div'), text=node('div');langBar.className='v8-topic-languages';
+    const langButtons=[];
+    for(const [code,name] of [['en','English'],['zh','中文'],['ms','Bahasa Melayu']]) {
+      const b=action(name,()=>{lang=code;topicLanguages.set(key,code);const value=topicText(topic,code);button.textContent=value.title;text.replaceChildren();rich(text,value.explanation);for(const [id,control] of langButtons)control.setAttribute('aria-pressed',String(id===code));});
+      b.setAttribute('aria-pressed',String(lang===code));langButtons.push([code,b]);langBar.append(b);
+    }
+    rich(text,label.explanation);panel.append(langBar,text);
+    const actions=node('div');actions.className='lesson-turn-actions';
+    if(topic.ref)actions.append(cite(topic.ref,undefined,topic.quote));
+    actions.append(action(t('Explain in more detail'),()=>explainTopic(file,topic,lang)));
+    const id=topicIdentity(topic);
+    actions.append(action(t(read(file).done.includes(id)?'Studied ✓':'Mark this topic as studied'),async()=>{if(!currentRef(topic.ref))return;const current=read(file);if(current.done.includes(id))return;await saveFile(file,{...current,done:[...current.done,id]});notify(file.courseId);onProgress();}));
+    panel.append(actions);li.append(button,panel);return li;
+  }
+  function materialConcepts(file,area) {
+    const topics=visibleTopics(read(file)), key=uiKey(file,null,area), host=node('div'), list=node('ul');
+    host.className='v8-material-concepts';list.className='v8-topic-list';
+    // A collapsed material needs only its count; mount its topic cards on demand.
+    let mounted=false;
+    const mount=()=>{if(mounted)return;for(const topic of topics)list.append(topicCard(file,topic,area));mounted=true;};
+    const toggle=action(`${topics.length} ${t('AI knowledge points')}`,()=>{const open=!expandedMaterials.has(key);if(open){expandedMaterials.add(key);mount();}else expandedMaterials.delete(key);list.hidden=!open;toggle.setAttribute('aria-expanded',String(open));});
+    toggle.className='v8-material-toggle';toggle.setAttribute('aria-expanded',String(expandedMaterials.has(key)));list.hidden=!expandedMaterials.has(key);
+    if(!list.hidden)mount();host.append(toggle,list);return host;
+  }
+  function bubble(role,text,heading='') {
+    const entry=node('article'); entry.className='lesson-turn'; entry.dataset.role=role;
+    const speaker=node('p',t(role==='learner'?'You':'Study assistant')); speaker.className='speaker'; entry.append(speaker);
+    if(heading) entry.append(node('h3',heading));
+    if(role==='learner') entry.append(node('p',text)); else rich(entry,text);
+    return entry;
+  }
+  function renderChat() {
+    const id=getScope().courseId, target=nodes['lesson-bot-answer'];
+    const history=courseChat(id);
+    const old=target.scrollTop || 0, bottom=(target.scrollHeight||0)-old-(target.clientHeight||0)<90;
+    target.replaceChildren();
+    if(!history.length) { const intro=bubble('assistant',t('Ask about any material in this course. Your conversation stays with this course.')); target.append(intro); }
+    for(const turn of history) {
+      const user=bubble('learner',turn.question);if(turn.material)user.append(node('small',turn.material+(turn.page?' · '+t('Page')+' '+turn.page:'')));target.append(user);
+      const answer=bubble('assistant',turn.status==='pending'?t('Thinking…'):turn.status==='complete'?turn.answer:turn.status==='interrupted'?t('That reply did not finish. You can ask again.'):textStatus(turn.reason));
+      if(turn.status==='complete') {
+        const sources=node('div'); sources.className='lesson-turn-actions';
+        if(!turn.sources?.length) sources.append(node('small',t('General explanation · not verified by course excerpts')));
+        else for(const {ref,quote} of turn.sources) sources.append(cite(ref,undefined,quote));
+        answer.append(sources);
+      } else if(turn.status!=='pending') answer.append(action(t('Retry question'),()=>{nodes['lesson-bot-question'].value=turn.question;nodes['lesson-bot-question'].focus?.();}));
+      target.append(answer);
+    }
+    target.scrollTop=bottom?target.scrollHeight:old;
+    const promptsHost=get('lesson-bot-prompts');
+    if(promptsHost){
+      promptsHost.replaceChildren();
+      const hasIndexed=Boolean(getScope().map?.files?.some(f=>f.status==='indexed'));
+      const showPrompts=history.length<2 && hasIndexed && !chats.has(id);
+      promptsHost.hidden=!showPrompts;
+      if(showPrompts){
+        for(const key of ['Summarize the key concepts','Explain with a simple example','Give me a quick practice question']){
+          const label=t(key);
+          const chip=action(label,()=>{
+            nodes['lesson-bot-question'].value=label;
+            if(!nodes['lesson-bot-question'].disabled) void ask(label);
+            else nodes['lesson-bot-question'].focus?.();
+          });
+          chip.className='secondary bot-prompt-chip';
+          promptsHost.append(chip);
+        }
+      }
+    }
+  }
   function render() {
-    const { view } = getScope();
-    const file = activeFile();
-    const shown = view === 'study';
-    nodes['lesson-bot-toggle'].title = t('AI study assistant. Click to ask a question.');
-    nodes['lesson-bot-minimize'].title = t('Minimize assistant');
-    nodes['lesson-coach'].hidden = !shown;
-    nodes['lesson-bot'].hidden = !shown;
-    nodes['lesson-run'].hidden = nodes['lesson-original'].hidden = !file;
-    nodes['lesson-topics'].replaceChildren();
-    nodes['lesson-detail'].replaceChildren();
-    nodes['lesson-quiz'].replaceChildren();
-    nodes['lesson-quiz-title'].hidden = true;
-    nodes['lesson-bot-question'].disabled = !file || askPending;
-    nodes['lesson-status'].textContent = notice;
-    if (!file) {
-      nodes['lesson-title'].textContent = t('Study a lesson');
-      nodes['lesson-intro'].textContent = t('Choose a material or lesson from the left.');
-      nodes['lesson-bot-context'].textContent = t('Choose a lesson first so I can answer using its sources.');
-      return;
-    }
-    const lesson = read(file);
-    const capture = { version, key: keyFor(file) };
-    nodes['lesson-title'].textContent = lesson.title || file.fileName;
-    nodes['lesson-intro'].textContent = lesson.next
-      ? t('{count}/{total} source locations analyzed in parts.').replace('{count}', lesson.next).replace('{total}', lesson.total)
-      : t('Generate explanations and a short quiz from this material.');
-    nodes['lesson-run'].textContent = t(lesson.next ? 'Analyze next part' : 'Analyze this material');
-    nodes['lesson-run'].disabled = pending || (lesson.total > 0 && lesson.next >= lesson.total);
-    nodes['lesson-run'].hidden = !pending && lesson.total > 0 && lesson.next >= lesson.total;
-    nodes['lesson-bot-context'].textContent = activeTopic?.title || file.fileName;
-    for (const topic of lesson.topics) {
-      const item = node('li');
-      const button = action(topic.title, () => showTopic(topic));
-      button.setAttribute('aria-pressed', String(topic === activeTopic));
-      item.append(button);
-      nodes['lesson-topics'].append(item);
-    }
-    if (activeTopic && lesson.topics.includes(activeTopic)) {
-      const topic = activeTopic;
-      const id = topicKey(topic.title);
-      const studied = lesson.done.includes(id);
-      nodes['lesson-detail'].append(node('h3', topic.title), node('p', topic.explanation), cite(topic.ref, capture),
-        action(t(studied ? 'Studied ✓' : 'Mark this topic as studied'), () => {
-          if (!current(capture) || read(file).done.includes(id)) return;
-          save(file, { ...read(file), done: [...read(file).done, id] });
-          render();
-          onProgress();
-        }));
-    }
-    if (lesson.quiz.length) {
-      nodes['lesson-quiz-title'].hidden = false;
-      for (const question of lesson.quiz) {
-        const item = node('li');
-        const feedback = node('p');
-        feedback.setAttribute('aria-live', 'polite');
-        item.append(node('p', question.question));
-        const options = node('div');
-        options.className = 'lesson-quiz-options';
-        question.options.forEach((option, index) => options.append(action(option, () => {
-          if (!current(capture)) return;
-          feedback.textContent = t(index === question.correct ? 'Correct.' : 'Try again.') + ' ' + question.explanation;
-          for (const button of options.children) button.disabled = index === question.correct;
-        })));
-        item.append(options, feedback, cite(question.ref, capture));
-        nodes['lesson-quiz'].append(item);
-      }
-    }
-  }
-
-  async function run({ question = '' } = {}) {
-    const asking = Boolean(question);
-    const file = activeFile();
-    if (!file || pending || askPending) return;
-    const { language, map } = getScope();
-    const topic = activeTopic;
-    const capture = { version, key: keyFor(file) };
-    if (!authorize(file.courseId)) return;
-    const previous = read(file);
-    if (asking) askPending = true;
-    else pending = true;
-    notice = '';
-    render();
-    try {
-      let { pages } = await loadPages(file);
-      if (!current(capture) || !permitted(file.courseId) || (asking && topic !== activeTopic)) return;
-      if (asking && topic) {
-        const selectedPage = pages.find(({ ref }) => ref.number === topic.ref.number && ref.kind === topic.ref.kind);
-        if (selectedPage) {
-          const offset = selectedPage.text.indexOf(topic.quote);
-          const start = Math.max(0, offset - Math.floor((180 - topic.quote.length) / 2));
-          const pinned = offset < 0 ? selectedPage : { ...selectedPage, text: selectedPage.text.slice(start, Math.max(start + 180, offset + topic.quote.length)).toWellFormed() };
-          pages = [pinned, ...pages.filter(page => page !== selectedPage)];
+    syncLanguage();
+    const scope=getScope(), {courseId,map,view,reader}=scope, file=activeFile(), data=cached(courseId);
+    const shown=view==='study' && Boolean(courseId);
+    const split=Boolean(reader) && Boolean(getSplitView());
+    nodes['lesson-coach'].hidden=!shown||(Boolean(reader)&&!split); nodes['lesson-bot'].hidden=!shown;
+    nodes['lesson-bot-toggle'].title=t('AI study assistant. Click to ask a question.');
+    nodes['lesson-bot-minimize'].title=t('Minimize assistant');
+    if(!canFocusFile(file))chatScope='course';
+    const page=reader?scope.readerPage:null;
+    nodes['lesson-bot-context'].textContent=(scope.courseName||t('Course'))+(chatScope==='material'&&file?' · '+file.fileName+(page?' · '+locationText({kind:scope.readerKind||'pdf-page',number:page}):''):'');
+    nodes['lesson-bot-scope'].hidden=!canFocusFile(file);
+    nodes['lesson-bot-scope'].textContent=t(chatScope==='material'?'Switch to whole course':'Focus on this material');
+    nodes['lesson-ask-material'].hidden=!file;
+    nodes['lesson-ask-material'].disabled=!canFocusFile(file)||chats.has(courseId);
+    nodes['lesson-ai-access'].hidden=!needsInvite();
+    const canAsk=Boolean(map?.files.some(f=>f.status==='indexed') && !chats.has(courseId));
+    nodes['lesson-bot-question'].disabled=nodes['lesson-chat-question'].disabled=nodes['lesson-chat-submit'].disabled=nodes['lesson-bot-send'].disabled=!canAsk;
+    nodes['lesson-bot-stop'].hidden=!chats.has(courseId);
+    nodes['lesson-bot-status'].textContent=chats.has(courseId)?t('Thinking…'):waiting.has(courseId)?textStatus(waiting.get(courseId)):'';
+    const configReasons=new Set(['invite','local_session','disabled','missing_secret','provider_auth']);
+    const lastTurn=courseChat(courseId).at(-1);
+    const botSettings=get('lesson-bot-settings');
+    if(botSettings)botSettings.hidden=!(configReasons.has(waiting.get(courseId))||(lastTurn?.status==='error'&&configReasons.has(lastTurn.reason)));
+    nodes['lesson-bot-question'].placeholder=t(chatScope==='material'?'Ask about this material…':'Ask anything about this course…');
+    nodes['lesson-chat-question'].placeholder=t('Ask a follow-up');
+    nodes['lesson-topics'].replaceChildren(); nodes['lesson-quiz'].replaceChildren(); nodes['lesson-detail'].replaceChildren();
+    const topicTabs=get('lesson-topic-tabs');
+    if(topicTabs){topicTabs.replaceChildren();topicTabs.hidden=true;}
+    get('v10-legacy-quiz').hidden=true; nodes['lesson-quiz-title'].hidden=true; nodes['lesson-index'].hidden=true; nodes['lesson-run'].hidden=nodes['lesson-original'].hidden=nodes['lesson-knowledge'].hidden=!file;
+    const reanalyzeBtn=get('lesson-reanalyze');
+    if(reanalyzeBtn)reanalyzeBtn.hidden=true;
+    nodes['lesson-knowledge'].disabled=!reader; nodes['lesson-original'].disabled=Boolean(reader);
+    nodes['lesson-original'].textContent=t(file?.fileName.toLowerCase().endsWith('.pdf')?'Original PDF':'Original material');
+    nodes['lesson-status'].textContent=waiting.has(courseId)?textStatus(waiting.get(courseId)):'';
+    const lesson=file?read(file):null;
+    if(practice && practice.courseId===courseId && practiceCurrent(practice) && !reader){renderPractice();renderChat();return;}
+    if(!file) {
+      nodes['lesson-title'].textContent=scope.courseName||t('Study a lesson');
+      nodes['lesson-intro'].textContent=t('Your course, organized around what you need to learn.');
+      const welcome=node('article'); welcome.className='course-welcome';
+      welcome.append(node('h3',t('Course materials overview')),node('p',t('Click any file below to read with source navigation, or press Ctrl+K to search.')));
+      if(map?.files.length) {
+        const grid=node('div'); grid.className='welcome-materials';
+        for(const item of orderedAnalysisFiles(map.files,read)){
+          const extMatch=String(item.fileName||'').match(/\.([a-z0-9]+)$/i);
+          const ext=extMatch?(extMatch[1].toUpperCase()==='MARKDOWN'?'MD':extMatch[1].toUpperCase()):'FILE';
+          const card=action('',()=>openOriginal(item));
+          card.className='secondary welcome-material-card';
+          card.dataset.ext=ext;
+          const badge=node('span',ext); badge.className='file-badge';
+          const title=node('strong',item.fileName);
+          const detail=node('small',item.total!=null?`${item.committed}/${item.total} · ${t('Read now')}`:t('Read now'));
+          card.append(badge,title,detail);
+          grid.append(card);
         }
+        welcome.append(grid);
+        const ordered=orderedAnalysisFiles(map.files,read).filter(f=>f.status==='indexed');
+        if(!permitted(courseId) && ordered.length){
+          const aiCta=node('div'); aiCta.className='welcome-ai-cta';
+          const aiText=node('p',t('Turn your indexed slides into verified concepts, two-layer explanations, and targeted practice.'));
+          const aiBtn=action(t('Enable AI notes & quizzes'),()=>startAnalysis());
+          aiBtn.className='primary';
+          aiCta.append(aiText,aiBtn);
+          welcome.append(aiCta);
+        }
+        if(ordered.length) welcome.append(action(t('Continue learning'),()=>resumeLearning(courseId)));
       }
-      const draft = lessonDraft({ file, revision: map.materialRevision, language,
-        pages, cursor: asking ? 0 : previous.next, topic: asking ? topic?.title ?? '' : '', question });
-      if (!draft) {
-        notice = t('No indexed text is available for analysis.');
-        return;
+      nodes['lesson-detail'].append(welcome);
+    } else {
+      nodes['lesson-title'].textContent=lesson.title||file.fileName;
+      nodes['lesson-intro'].textContent=file.fileName+(isComplete(lesson)?'': ' · '+t('Analyzing remaining text…'));
+      if(lesson.omittedTopics) nodes['lesson-intro'].textContent+=' · '+t('Some unverified notes were omitted.');
+      nodes['lesson-run'].hidden=isComplete(lesson)||file.status!=='indexed';
+      nodes['lesson-run'].textContent=t(failure(file)?'Retry analysis':lesson.next?'Continue analysis':'Analyze this material');
+      nodes['lesson-run'].disabled=Boolean(running)||file.status!=='indexed';
+      if(reanalyzeBtn){
+        reanalyzeBtn.hidden=!isComplete(lesson)||file.status!=='indexed'||Boolean(running)||Boolean(practice);
+        reanalyzeBtn.disabled=Boolean(running);
       }
-      notice = t('Reading the approved excerpts…');
-      render();
-      const result = await requestLesson(draft, '', { signal: AbortSignal.timeout(18000) });
-      if (!current(capture) || !permitted(file.courseId) || (asking && topic !== activeTopic)) return;
-      if (result.status !== 'ready') {
-        notice = t(result.reason === 'quota' ? 'The analysis limit has been reached. Your progress is saved.' : 'AI could not finish. The original is still available.');
-        return;
-      }
-      notice = '';
-      if (asking) {
-        const answer = nodes['lesson-bot-answer'];
-        answer.replaceChildren();
-        answer.append(node('p', question), node('p', result.answer || t('I could not verify an answer from these excerpts.')));
-        for (const { ref } of result.sources) answer.append(cite(ref, capture));
-        nodes['lesson-bot-question'].value = '';
-      } else {
-        const topics = mergeBy(previous.topics, result.topics, item => topicKey(item.title));
-        const quiz = mergeBy(previous.quiz, result.quiz, item => item.question);
-        save(file, { ...previous, title: previous.next ? previous.title : result.title, topics, quiz, next: draft.next, total: draft.total });
-        activeTopic ??= topics[0] ?? null;
-        onProgress();
-        onFileTopics();
-        renderOutline();
-      }
-    } catch {
-      if (current(capture)) notice = t('AI could not finish. The original is still available.');
-    } finally {
-      if (current(capture)) {
-        askPending = pending = false;
-        render();
-        schedule();
-      }
-    }
-  }
-
-  function renderOutline() {
-    const list = nodes['lesson-outline'];
-    list.replaceChildren();
-    const { map, courseId } = getScope();
-    const key = outlineKey();
-    const outline = getOutline(key);
-    const allowed = permission(courseId) === 'auto';
-    nodes['lesson-auto-stop'].hidden = !allowed;
-    nodes['lesson-outline-start'].disabled = !key || outlining.has(key) || (outline?.next > 0 && outline.next >= outline.total);
-    nodes['lesson-outline-start'].textContent = t(outline?.next ? 'Analyze next outline section' : 'Generate AI outline');
-    if (outlining.has(key)) nodes['lesson-outline-status'].textContent = t('Reading the approved excerpts…');
-    else if (outline) nodes['lesson-outline-status'].textContent = outline.notice
-      || t('{count}/{total} materials sampled.').replace('{count}', outline.next).replace('{total}', outline.total);
-    else nodes['lesson-outline-status'].textContent = '';
-    nodes['lesson-auto-status'].textContent = outlining.has(key) || outline ? nodes['lesson-outline-status'].textContent
-      : allowed ? t('AI will organize the course once local indexing finishes.') : '';
-    if (map?.courseId !== courseId) return;
-    const groups = new Map();
-    for (const file of map?.files ?? []) {
-      const number = classNumber(file.fileName);
-      if (!groups.has(number)) groups.set(number, []);
-      groups.get(number).push(file);
-    }
-    for (const [number, files] of [...groups].sort(([a], [b]) => (a ?? Infinity) - (b ?? Infinity))) {
-      const group = node('li');
-      group.append(node('h3', number === null ? t('Other materials') : t('Lesson {number}').replace('{number}', number)));
-      const materials = node('ul');
-      for (const file of files) {
-        const lesson = read(file);
-        const item = node('li');
-        const suggestion = outline?.topics.find(({ ref }) => ref.fileName === file.fileName);
-        item.append(action(lesson.title || suggestion?.title || file.fileName, () => newSelection(file)));
-        if (suggestion && !lesson.title) item.append(node('p', suggestion.explanation));
-        if (lesson.topics.length) {
-          const topics = node('ul');
-          for (const topic of lesson.topics) {
-            const row = node('li');
-            row.append(action(topic.title, () => { newSelection(file, false); showTopic(topic); }));
-            topics.append(row);
+      if(failure(file)) nodes['lesson-status'].textContent=textStatus(failure(file));
+      if(running?.courseId===courseId && running.fileKey===fileIdentity(file)) nodes['lesson-status'].textContent=t(running.retrying?'Retrying automatically…':'Understanding material…');
+      if(!reader || split) {
+        const topics=visibleTopics(lesson);
+        nodes['lesson-original'].className=!topics.length?'primary':'secondary';
+        activeTopic=topics.find(topic=>activeTopic && topicIdentity(topic)===topicIdentity(activeTopic))??topics[0]??null;
+        nodes['lesson-index'].hidden=!topics.length;
+        const group=groupFor(file), sequence=group?groupTopics(group):topics.map(topic=>({file,topic}));
+        if(topicTabs && sequence.length){
+          topicTabs.hidden=false;
+          sequence.forEach((entry,idx)=>{
+            const isCurrent=activeTopic && fileIdentity(entry.file)===fileIdentity(file) && topicIdentity(entry.topic)===topicIdentity(activeTopic);
+            const isStudied=read(entry.file).done.includes(topicIdentity(entry.topic));
+            const tab=action(`${idx+1}. ${localTopic(entry.topic).title}${isStudied?' ✓':''}`,()=>{
+              if(split && fileIdentity(entry.file)===fileIdentity(file)){
+                activeTopic=entry.topic;
+                expandedTopics.add(uiKey(file,entry.topic,'study'));
+                render();renderOutline();
+              } else {
+                choose(entry.file,entry.topic);
+              }
+            });
+            tab.className='secondary topic-tab-pill';
+            tab.setAttribute('role','tab');
+            tab.setAttribute('aria-selected',String(Boolean(isCurrent)));
+            tab.dataset.studied=String(Boolean(isStudied));
+            topicTabs.append(tab);
+          });
+          if(group && sequence.length){
+            const pracTab=action(`${t('Lesson practice')} →`,()=>openPractice(group));
+            pracTab.className='secondary topic-tab-pill topic-tab-practice';
+            topicTabs.append(pracTab);
           }
-          item.append(topics);
         }
-        materials.append(item);
+        if(activeTopic){
+          const topic=activeTopic; expandedTopics.add(uiKey(file,topic,'study'));
+          const card=topicCard(file,topic,'study');nodes['lesson-topics'].append(card);
+          const index=sequence.findIndex(x=>fileIdentity(x.file)===fileIdentity(file)&&topicIdentity(x.topic)===topicIdentity(topic));
+          const bar=node('div');bar.className='v10-next';
+          if(index>0)bar.append(action(t('Previous topic'),()=>choose(sequence[index-1].file,sequence[index-1].topic)));
+          const next=action(t(index+1<sequence.length?'Complete & continue':'Complete & practice'),async()=>{if(!currentRef(topic.ref))return;const current=read(file);if(!current.done.includes(topicIdentity(topic)))await saveFile(file,{...current,done:[...current.done,topicIdentity(topic)]});if(!activeScope(file.courseId))return;if(index+1<sequence.length)choose(sequence[index+1].file,sequence[index+1].topic);else if(group)openPractice(group);onProgress();});next.className='primary';bar.append(next);nodes['lesson-detail'].append(bar);
+        }
+        if(!topics.length) nodes['lesson-detail'].append(bubble('assistant',t(file.status==='empty'?'No extractable text. Open the original to study this material.':isComplete(lesson)?'No central learning concepts were identified. Read the original or ask the assistant.':'Read original now, or enable AI to generate structured notes and quizzes.')));
+        if(lesson.quiz.length) {
+          get('v10-legacy-quiz').hidden=false;
+          nodes['lesson-quiz-title'].hidden=false;
+          for(const question of lesson.quiz) {
+            const item=node('li'),feedback=node('p'), options=node('div');options.className='lesson-quiz-options';feedback.setAttribute('aria-live','polite');item.append(node('p',question.question));
+            const saved=lesson.quizAnswers?.[question.question];
+            if(saved!==undefined) feedback.textContent=t(saved===question.correct?'Correct.':'Try again.')+' '+question.explanation;
+            question.options.forEach((option,index)=>options.append(action(option,async()=>{if(!currentRef(question.ref))return;const current=read(file);await saveFile(file,{...current,quizAnswers:{...current.quizAnswers,[question.question]:index}});feedback.textContent=t(index===question.correct?'Correct.':'Try again.')+' '+question.explanation;for(const button of options.children)button.disabled=index===question.correct;onProgress();})));
+            if(saved===question.correct) for(const button of options.children)button.disabled=true;
+            item.append(options,feedback,cite(question.ref,undefined,question.quote));nodes['lesson-quiz'].append(item);
+          }
+        }
       }
-      group.append(materials);
-      list.append(group);
     }
+    renderChat();
   }
-
-  function outlineKey() {
-    const { map, courseId, language } = getScope();
-    return map?.courseId === courseId && map.materialRevision ? JSON.stringify([courseId, map.materialRevision, language]) : null;
+  async function saveFile(file,value) {
+    if(deleted.has(file.courseId)) return;
+    await storage.put(file.courseId,ANALYSIS_RECORD,fileIdentity(file),value);
+    if(!deleted.has(file.courseId)) cached(file.courseId)?.files.set(fileIdentity(file),value);
   }
-
-  function schedule() {
-    const { map, courseId } = getScope();
-    const key = outlineKey();
-    if (timer && timerKey !== key) { clearTimeout(timer); timer = null; }
-    if (!key || timer || pending || askPending || outlining.has(key) || permission(courseId) !== 'auto'
-        || map.coverage?.partial || map.coverage?.unindexed) return;
-    const outline = getOutline(key);
-    if (outline && ((outline.total && outline.next >= outline.total) || deferred.get(key)?.blocked)) return;
-    const delay = deferred.get(key)?.until ? Math.max(1500, deferred.get(key).until - Date.now()) : 1500;
-    timerKey = key;
-    timer = setTimeout(() => { timer = null; if (outlineKey() === key && permission(courseId) === 'auto') void analyzeOutline(true); }, delay);
-    timer.unref?.();
+  async function saveChat(id,value) {
+    if(deleted.has(id)) return;
+    await storage.put(id,'chat','default',value);
+    if(!deleted.has(id)) cached(id).chat=value;
   }
-
-  async function analyzeOutline(automatic = false) {
-    const key = outlineKey();
-    if (!key || outlining.has(key) || pending || askPending) return schedule();
-    const scope = getScope();
-    if (automatic ? permission(scope.courseId) !== 'auto' : !authorize(scope.courseId)) return;
-    if (!automatic) { permit(scope.courseId, true); deferred.delete(key); }
-    const previous = getOutline(key) ?? { topics: [], next: 0, total: 0, notice: '' };
-    const pages = courseLessonPages(scope.map);
-    const draft = lessonDraft({ file: { courseId: scope.courseId, fileName: scope.courseName || 'Course' },
-      revision: scope.map.materialRevision, language: scope.language, pages, cursor: previous.next, operation: 'course' });
-    if (!draft) {
-      saveOutline(key, { ...previous, total: pages.length, notice: t('No indexed text is available for analysis.') });
-      renderOutline();
-      return;
+  function renderOutline() {
+    syncLanguage();
+    const {map,courseId}=getScope(),host=nodes['lesson-outline'];host.replaceChildren();
+    const files=map?.courseId===courseId?map.files:[], indexed=files.filter(f=>f.status==='indexed'), finished=indexed.filter(f=>isComplete(read(f))).length;
+    const unextractable=files.filter(f=>f.status==='empty').length;
+    const summary = !files.length ? '' : `${finished}/${files.length-unextractable} ${t('materials analyzed')}${unextractable?` · ${unextractable} ${t('materials without extractable text')}`:''}${map.coverage?.partial||map.coverage?.unindexed?` · ${t('Local indexing in progress')}`:''}`;
+    const problem=waiting.has(courseId)?textStatus(waiting.get(courseId)):indexed.some(f=>failure(f))?t('Some materials need a retry. Your progress is saved.'):'';
+    const live=running?.courseId===courseId?` · ${t(running.retrying?'Retrying automatically…':'Understanding material…')}`:'';
+    const ready=files.length>0 && files.every(f=>f.status==='empty'||f.status==='indexed'&&isComplete(read(f))) && indexed.length>0;
+    const notice=nodes['lesson-course-notice'];
+    const omitted=indexed.reduce((n,f)=>n+(read(f).omittedTopics||0),0);
+    const noticeText=ready?t('Course analysis complete. You can start learning.')+' · '+summary+(omitted?' · '+t('Some unverified notes were omitted.'):''):permitted(courseId)?(summary?`${t('AI course analysis')} · ${summary}${live}${problem?' · '+problem:''}`:t('AI will organize the course once local indexing finishes.')):'';
+    if(notice.textContent!==noticeText)notice.textContent=noticeText;
+    notice.hidden=!noticeText;
+    nodes['lesson-auto-stop'].hidden=!permitted(courseId);
+    nodes['lesson-outline-start'].hidden=Boolean(permitted(courseId)&&(ready&&!problem||running?.courseId===courseId));
+    nodes['lesson-outline-start'].disabled=!indexed.length||Boolean(running?.courseId===courseId);
+    nodes['lesson-outline-start'].textContent=t(!permitted(courseId)?'Enable course AI':problem?'Retry incomplete analysis':ready?'Course analysis ready':'Continue course analysis');
+    if(permitted(courseId)&&ready&&!problem)nodes['lesson-outline-start'].disabled=true;
+    const outlineCta=get('lesson-outline-ai-cta');
+    if(outlineCta){
+      outlineCta.hidden=Boolean(permitted(courseId)||!indexed.length||running?.courseId===courseId);
+      outlineCta.disabled=!indexed.length||Boolean(running?.courseId===courseId);
     }
-    outlining.add(key);
-    renderOutline();
+    const allGroups = groupLessons(files, read);
+    if (allGroups.length && expandedGroups.size === 0) expandedGroups.add(groupKey(allGroups[0]));
+    for(const group of allGroups) {
+      const li=node('li');li.className='lesson-group v10-group';const key=groupKey(group);
+      const gTopics=groupTopics(group);
+      const gDone=gTopics.filter(({file,topic})=>read(file).done.includes(topicIdentity(topic))).length;
+      const heading=action(group.number===null?t('Other materials'):`${t('Lesson {number}').replace('{number}',group.number)}${group.title?' · '+group.title:''}`,()=>{if(expandedGroups.has(key))expandedGroups.delete(key);else {expandedGroups.clear();expandedGroups.add(key);}renderOutline();});
+      heading.className='v10-group-toggle';heading.setAttribute('aria-expanded',String(expandedGroups.has(key)));
+      if(gTopics.length)heading.dataset.progress=`${gDone}/${gTopics.length}`;
+      li.append(heading);
+      const materials=node('ul');materials.hidden=!expandedGroups.has(key);
+      if(!materials.hidden){for(const {file,info,kind} of group.materials){
+        const row=node('li');row.className='v10-tree-material';row.append(node('small',`${kind==='lecture'?t('Lecture'):kind==='lab'?t('Lab'):kind==='exercise'?t('Practice'):t('Material')} · ${info.title||file.fileName}`));
+        const topics=visibleTopics(info);
+        for(const topic of topics){const studied=info.done.includes(topicIdentity(topic));const button=action(`${studied?'✓':'○'}  ${localTopic(topic).title}`,()=>{choose(file,topic);nodes['lesson-outline'].querySelector?.('.v10-tree-topic[aria-current=true]')?.focus();});button.className='v10-tree-topic';button.setAttribute('aria-current',String(!practice&&activeFile()&&fileIdentity(activeFile())===fileIdentity(file)&&activeTopic&&topicIdentity(activeTopic)===topicIdentity(topic)));row.append(button);}
+        if(!topics.length)row.append(action(t('Original material'),()=>openOriginal(file)));
+        materials.append(row);
+      }
+      if(groupTopics(group).length){const item=node('li');item.append(action(t('Lesson practice'),()=>openPractice(group)));item.className='v10-tree-practice';materials.append(item);}}
+      li.append(materials);host.append(li);
+    }
+    const news=nodes['lesson-whats-new'];news.replaceChildren();
+    const recent=indexed.filter(f=>isComplete(read(f))).sort((a,b)=>read(b).updatedAt-read(a).updatedAt).slice(0,3);
+    news.hidden=!recent.length;
+    if(recent.length){news.append(node('h3',t('Recently analyzed')));for(const file of recent){const item=node('div');item.append(action(read(file).title||file.fileName,()=>newSelection(file,false)),node('small',file.fileName));news.append(item);}}
+  }
+  function openPractice(group){
+    const scope=getScope(), key=practiceKey(scope.map.materialRevision,group,language());
+    const record=cached(scope.courseId)?.practices.get(key);
+    practice={courseId:scope.courseId,key,group,focusTopic:null,record:record||null,index:record?.index||0,error:'',errorReason:'',input:null,reason:''};
+    expandedGroups.add(groupKey(group));onKnowledge();render();renderOutline();
+  }
+  const practiceCurrent=p=>practice===p&&activeScope(p.courseId)&&practiceKey(getScope().map.materialRevision,p.group,language())===p.key;
+  async function storePractice(p,record){
+    if(deleted.has(p.courseId)||!practiceCurrent(p))return false;
+    await storage.put(p.courseId,'practice-v10',p.key,record);
+    if(deleted.has(p.courseId))return false;
+    cached(p.courseId)?.practices.set(p.key,record);p.record=record;return true;
+  }
+  async function requestPractice(p,question,assessment,topic=null){
+    if(!practiceCurrent(p)||practiceBusy.has(p.courseId)||!await authorize(p.courseId)||!practiceCurrent(p)||practiceBusy.has(p.courseId))return {status:'cancelled'};
+    if(needsInvite()){nodes['lesson-bot'].open=true;p.errorReason='invite';p.error=textStatus('invite');render();return {status:'cancelled'};}
+    const controller=new AbortController();practiceBusy.set(p.courseId,controller);p.error='';p.errorReason='';render();
+    try{
+      const outcome=await locked(`lectureshelf-chat:${p.courseId}`,async()=>{
+        const rows=await storage.load(p.courseId);if(!rows.some(r=>r.type==='permission'&&r.id==='full-text-v6'&&r.value==='auto')||!practiceCurrent(p)||controller.signal.aborted)return {status:'cancelled'};
+        const scope=getScope(), allowed=new Set(p.group.materials.filter(({file})=>file.status==='indexed').map(({file})=>fileIdentity(file)));
+        const files=scope.map.files.filter(f=>allowed.has(fileIdentity(f))&&f.status==='indexed'&&(!topic?.ref||fileIdentity(f)===fileIdentity(topic.ref)));
+        const knowledge=files.flatMap(f=>visibleTopics(read(f)));
+        const fullPassages=(await Promise.all(files.map(f=>loadPages(f)))).flatMap(x=>x.pages||[]);
+        if(!practiceCurrent(p)||controller.signal.aborted)return {status:'cancelled'};
+        const draft=assistantDraft({map:{...scope.map,files},courseName:scope.courseName,language:scope.language,question,topic,knowledge,fullPassages,assessment});
+        if(!draft)return {status:'error',reason:'no_indexed_text'};
+        const timeout=AbortSignal.timeout(55000);
+        try{
+          return await sendCourseAI(draft,invite(),{signal:AbortSignal.any([controller.signal,timeout])});
+        }catch{
+          return {status:'error',reason:controller.signal.aborted?'cancelled':timeout.aborted?'timeout':'network'};
+        }
+      });
+      if(outcome===false)return {status:'error',reason:'busy'};
+      if(!practiceCurrent(p)||controller.signal.aborted)return {status:'cancelled'};
+      return outcome||{status:'cancelled'};
+    }catch{return {status:'error',reason:controller.signal.aborted?'cancelled':'network'};}finally{practiceBusy.delete(p.courseId);if(practiceCurrent(p))render();}
+  }
+  async function generatePractice(p){
+    p.error='';p.errorReason='';
+    const topics=groupTopics(p.group);
+    const focus=p.focusTopic && topics.find(x=>fileIdentity(x.file)===fileIdentity(p.focusTopic.file)&&topicIdentity(x.topic)===topicIdentity(p.focusTopic.topic)) || null;
+    const targetTopics=focus?[focus]:topics;
+    const titles=targetTopics.map(({topic})=>topicText(topic,language()).title).join('; ');
+    const prompt=practicePrompt(language(),titles);
+    const topicPayload=focus?{...focus.topic,...topicText(focus.topic,language())}:null;
+    let result=await requestPractice(p,prompt,'generate',topicPayload);if(!practiceCurrent(p)||result?.status==='cancelled')return;
+    let questions=result?.status==='ready'?parsePractice(result):null;
+    let valid=Boolean(questions&&questions.every(q=>currentRef(q.ref)));
+    if(!valid&&(result?.status==='ready'||['invalid_response','response_truncated','timeout'].includes(result?.reason))){
+      result=await requestPractice(p,prompt,'generate',topicPayload);if(!practiceCurrent(p)||result?.status==='cancelled')return;
+      questions=result?.status==='ready'?parsePractice(result):null;
+      valid=Boolean(questions&&questions.every(q=>currentRef(q.ref)));
+    }
+    if(!valid){
+      if(result?.status==='cancelled')return;
+      if(result?.status!=='ready'){p.errorReason=result?.reason||'disabled';p.error=textStatus(p.errorReason);}
+      else{p.errorReason='invalid_response';p.error=t('Could not generate verified questions. Retry.');}
+      render();return;
+    }
+    try{const record={id:crypto.randomUUID(),questions,answers:{},index:0,createdAt:Date.now(),previous:p.record?[...(p.record.previous||[]),{...p.record,previous:undefined}]:[]};await storePractice(p,record);p.index=0;p.input=null;}catch{p.error=t('Could not save practice.');}render();
+  }
+  async function submitPractice(p,q){
+    if(!practiceCurrent(p)||p.record.answers[q.id]||p.saving)return;
+    const input=p.input, status=gradeObjective(q,input);if(q.kind==='short_answer'?!String(input||'').trim():!status)return;
+    p.saving=true;
+    try{await storePractice(p,{...p.record,answers:{...p.record.answers,[q.id]:{input,status:status||'pending',createdAt:Date.now()}}});p.input=null;}catch{p.error=t('Could not save practice.');}finally{p.saving=false;render();}
+    if(q.kind==='short_answer'&&p.record.answers[q.id]?.status==='pending')await scorePractice(p,q);
+  }
+  async function scorePractice(p,q){
+    const a=p.record.answers[q.id];if(!a||!['pending','uncertain'].includes(a.status))return;
+    p.error='';p.errorReason='';
+    const result=await requestPractice(p,gradePrompt(language(),q,a.input),'grade',{title:q.prompt,explanation:q.explanation,ref:q.ref,quote:q.quote});
+    if(!practiceCurrent(p)||result?.status==='cancelled')return;
+    if(result?.status!=='ready'){p.errorReason=result?.reason||'disabled';p.error=textStatus(p.errorReason);render();return;}
+    const grade=parseGrade(result);
+    if(!grade||!grade.sources.some(s=>fileIdentity(s.ref)===fileIdentity(q.ref)&&s.ref.number===q.ref.number)){p.errorReason='invalid_response';p.error=t('Could not verify the score. Retry.');render();return;}
+    try{await storePractice(p,{...p.record,answers:{...p.record.answers,[q.id]:{...a,...grade}}});}catch{p.error=t('Could not save practice.');}render();
+  }
+  async function retest(p, original) {
+    if (!practiceCurrent(p) || p.saving || practiceBusy.has(p.courseId)) return;
+    const existing = p.record.questions.findIndex(question => question.variantOf === original.id);
+    if (existing >= 0) { p.index=existing; p.input=null; render(); return; }
+    p.error='';p.errorReason='';
+    const result = await requestPractice(p, practicePrompt(language(),original.prompt,original), 'variant', {
+      title:original.prompt,explanation:original.explanation,ref:original.ref,quote:original.quote,
+    });
+    if (!practiceCurrent(p) || result?.status === 'cancelled') return;
+    if (result?.status !== 'ready') { p.errorReason=result?.reason||'disabled';p.error=textStatus(p.errorReason);render();return; }
+    const variant = verifiedVariant(p.record.questions,original,result);
+    if (!variant || !currentRef(variant.ref)) { p.errorReason='invalid_response';p.error=t('Could not generate a verified variant. Retry.');render();return; }
     try {
-      const result = await requestLesson(draft, '', { signal: AbortSignal.timeout(18000) });
-      if (!permitted(scope.courseId) || outlineKey() !== key) return;
-      if (result.status !== 'ready') {
-        if (result.reason === 'quota' && !deferred.has(key)) {
-          deferred.set(key, { until: Date.now() + 65_000 });
-          saveOutline(key, { ...previous, notice: t('AI is waiting for the next analysis window. Materials are still available.') });
-          return;
-        }
-        throw Error('Outline unavailable');
-      }
-      deferred.delete(key);
-      saveOutline(key, { topics: mergeBy(previous.topics, result.topics, topic => topic.ref.fileName + topic.title),
-        next: draft.next, total: draft.total, notice: '' });
-      for (const file of scope.map.files) {
-        const mapped = result.topics.filter(({ ref }) => ref.fileName === file.fileName && ref.hash === file.hash);
-        if (!mapped.length) continue;
-        const lesson = read(file);
-        save(file, { ...lesson, topics: mergeBy(lesson.topics, mapped, item => topicKey(item.title)) });
-        if (activeFile()?.hash === file.hash) activeTopic ??= read(file).topics[0];
-      }
-      onFileTopics();
-      onProgress();
-      render();
-    } catch {
-      deferred.set(key, { blocked: true });
-      saveOutline(key, { ...previous, notice: t('AI paused this course. Select Generate AI outline to continue.') });
-    } finally {
-      outlining.delete(key);
-      if (outlineKey() === key) renderOutline();
-      schedule();
-    }
+      const index = p.record.questions.length;
+      if(await storePractice(p,{...p.record,questions:[...p.record.questions,variant],index})){p.index=index;p.input=null;p.reason='';}
+    }catch{p.error=t('Could not save practice.');}
+    render();
   }
-
+  function continueAfterPractice(p) {
+    const list=groups();
+    const current=list.findIndex(group=>groupKey(group)===groupKey(p.group));
+    const next=list.slice(current+1).flatMap(groupTopics)[0];
+    if(next)choose(next.file,next.topic);
+  }
+  function renderPractice(){
+    const p=practice, host=nodes['lesson-detail'], busy=practiceBusy.has(p.courseId);nodes['lesson-title'].textContent=t('Lesson practice');nodes['lesson-intro'].textContent=p.group.title||t('Other materials');
+    for(const id of ['lesson-run','lesson-original','lesson-knowledge','lesson-ask-material'])nodes[id].hidden=true;
+    const panel=node('article');panel.className='v10-practice';host.append(panel);
+    if(p.error){
+      const box=node('div');box.className='practice-error';box.setAttribute('role','alert');
+      box.append(node('p',p.error));
+      if(onOpenAISettings && ['network','local_session','disabled','missing_secret','invite','provider_auth'].includes(p.errorReason)){
+        const btn=action(t('AI settings'),()=>onOpenAISettings());
+        btn.className='secondary';
+        box.append(btn);
+      }
+      panel.append(box);
+    }
+    const renderScopeBar=()=>{
+      const topics=groupTopics(p.group);
+      if(topics.length<=1)return;
+      const bar=node('div');bar.className='practice-focus-bar';
+      const label=node('span',t('Practice scope'));label.className='practice-focus-label';
+      bar.append(label);
+      const isAll=!p.focusTopic;
+      const allBtn=action(t('All core topics'),()=>{p.focusTopic=null;render();});
+      allBtn.className='secondary practice-focus-pill';allBtn.setAttribute('aria-pressed',String(isAll));
+      bar.append(allBtn);
+      for(const entry of topics){
+        const activeFocus=Boolean(p.focusTopic&&fileIdentity(p.focusTopic.file)===fileIdentity(entry.file)&&topicIdentity(p.focusTopic.topic)===topicIdentity(entry.topic));
+        const pill=action(localTopic(entry.topic).title,()=>{p.focusTopic=entry;render();});
+        pill.className='secondary practice-focus-pill';pill.setAttribute('aria-pressed',String(activeFocus));
+        bar.append(pill);
+      }
+      panel.append(bar);
+    };
+    if(busy){panel.append(node('p',t('Thinking…')),action(t('Stop'),()=>practiceBusy.get(p.courseId)?.abort()));}
+    if(!p.record){panel.append(node('h3',t('Test your understanding')),node('p',t('Questions use available lesson excerpts. Some topics may not be covered.')));renderScopeBar();const start=action(t('Generate practice'),()=>generatePractice(p));start.disabled=busy;start.className='primary';panel.append(start);return;}
+    const q=p.record.questions[p.index],a=q&&p.record.answers[q.id];
+    if(!q){panel.append(node('h3',t('Practice complete')),node('p',`${Object.values(p.record.answers).filter(a=>a.status==='correct').length}/${p.record.questions.length} ${t('Correct answers')}`));for(const question of p.record.questions){const a=p.record.answers[question.id];const line=action(`${a?.status==='correct'?'✓':'○'} ${question.prompt}`,()=>{p.index=p.record.questions.indexOf(question);render();});panel.append(line);}renderScopeBar();const retry=action(t('New practice'),()=>generatePractice(p));retry.disabled=busy;panel.append(retry);const upcoming=groups().slice(groups().findIndex(group=>groupKey(group)===groupKey(p.group))+1).some(group=>groupTopics(group).length);if(upcoming)panel.append(action(t('Continue to next lesson'),()=>continueAfterPractice(p)));return;}
+    panel.append(node('small',`${p.index+1} / ${p.record.questions.length}`),node('h3',q.prompt));
+    if(!a){
+      if(q.kind==='short_answer'){const field=node('textarea');field.rows=4;field.maxLength=900;field.value=p.input||'';field.addEventListener('input',()=>{p.input=field.value;});panel.append(field);}
+      else for(const [value,label] of (q.kind==='true_false'?[[true,t('True')],[false,t('False')]]:q.options.map((x,i)=>[i,x]))){const option=action(label,()=>{p.input=value;render();});option.className='secondary v10-option';option.setAttribute('aria-pressed',String(p.input===value));panel.append(option);}
+      const submit=action(t('Check answer'),()=>submitPractice(p,q));submit.disabled=busy||p.saving;submit.className='primary';panel.append(submit);
+    }else{
+      panel.append(node('p',`${t('Your answer')}: ${q.kind==='single_choice'?q.options[a.input]:q.kind==='true_false'?t(a.input?'True':'False'):a.input}`),node('h4',t(({correct:'Correct.',incorrect:'Try again.',partial:'Partially correct',uncertain:'Score uncertain',pending:'Awaiting score'})[a.status]||'Awaiting score')));
+      if(a.status!=='pending'){panel.append(node('p',q.kind==='single_choice'?q.options[q.answer]:q.kind==='true_false'?t(q.answer?'True':'False'):q.answer),node('p',a.feedback||q.explanation),cite(q.ref,()=>{if(!activeScope(p.courseId))return;openPractice(p.group);practice.index=p.index;render();},q.quote));}
+      if(['pending','uncertain'].includes(a.status)){const score=action(t('Retry score'),()=>scorePractice(p,q));score.disabled=busy;panel.append(score);}
+      if(['incorrect','partial'].includes(a.status)){
+        const field=node('textarea');field.rows=3;field.placeholder=t('Why did you choose this answer?');field.value=p.reason||'';field.addEventListener('input',()=>p.reason=field.value);panel.append(field);
+        const diagnose=action(t('Discuss my reasoning with AI'),()=>{const reason=field.value.trim();const file=getScope().map.files.find(f=>fileIdentity(f)===fileIdentity(q.ref));if(!file||!currentRef(q.ref))return;selected=file;activeTopic=visibleTopics(read(file)).find(x=>x.ref?.number===q.ref.number)||null;chatScope='material';nodes['lesson-bot'].open=true;const answer=q.kind==='single_choice'?q.options[a.input]:String(a.input);const text=`Explain in ${language()==='zh'?'Chinese':language()==='ms'?'Malay':'English'}. Diagnose my reasoning without assuming my intent. Question: ${clip(q.prompt,220)}. My answer: ${clip(answer,160)}. Expected: ${clip(q.kind==='single_choice'?q.options[q.answer]:q.answer,160)}. My reasoning: ${clip(reason,360)||'not provided; ask me why first'}. Explain the relevant misconception with source evidence, then offer a similar question.`;nodes['lesson-bot-question'].value=text;void ask(text);});diagnose.disabled=busy;panel.append(diagnose);
+        if(!q.variantOf){const variant=action(t('Try a similar question'),()=>retest(p,q));variant.disabled=busy;panel.append(variant);}
+      }
+      const next=action(t('Next question'),async()=>{if(p.saving)return;p.saving=true;try{const following=p.record.questions.findIndex((question,index)=>index>p.index&&!p.record.answers[question.id]);const remaining=p.record.questions.findIndex(question=>!p.record.answers[question.id]);const index=following>=0?following:remaining>=0?remaining:p.record.questions.length;await storePractice(p,{...p.record,index});p.index=index;p.input=null;p.reason='';}catch{p.error=t('Could not save practice.');}finally{p.saving=false;render();}});next.className='primary';next.disabled=busy||a.status==='pending';panel.append(next);
+    }
+    if(p.index>0){panel.append(action(t('Previous question'),()=>{p.index--;p.input=null;render();}));}
+  }
   function renderProgress() {
-    const { map, courseId } = getScope();
-    const host = nodes['lesson-progress'];
-    host.replaceChildren();
-    if (map?.courseId !== courseId) return;
-    const lessons = (map?.files ?? []).map(file => [file, read(file)]).filter(([, lesson]) => lesson.topics.length);
-    const total = lessons.reduce((sum, [, lesson]) => sum + lesson.topics.length, 0);
-    const completed = lessons.reduce((sum, [, lesson]) => sum + lesson.topics.filter(({ title }) => lesson.done.includes(topicKey(title))).length, 0);
-    host.append(node('p', total ? t('{count}/{total} AI topics studied.').replace('{count}', completed).replace('{total}', total)
-      : t('Analyze a material to start tracking your knowledge points.')));
-    if (total) {
-      const meter = node('progress');
-      meter.value = completed;
-      meter.max = total;
-      meter.setAttribute('aria-label', t('AI topic progress'));
-      host.append(meter, node('p', Math.round(100 * completed / total) + '%'));
-    }
-    for (const [file, lesson] of lessons) {
-      const list = node('ul');
-      for (const topic of lesson.topics) list.append(node('li', `${lesson.done.includes(topicKey(topic.title)) ? '✓ ' : ''}${topic.title}`));
-      host.append(node('h3', lesson.title || file.fileName), list);
-    }
-  }
-
-  function discardCourse(courseId) {
-    revoke(courseId);
-    const prefix = '[' + JSON.stringify(courseId) + ',';
-    for (const key of memory.keys()) if (key.startsWith(storagePrefix + prefix)) memory.delete(key);
-    for (const key of outlines.keys()) if (key.startsWith(prefix)) outlines.delete(key);
-    try {
-      const storage = globalThis.localStorage;
-      for (let index = (storage?.length ?? 0) - 1; index >= 0; index--) {
-        const key = storage.key(index);
-        if (key?.startsWith(storagePrefix + prefix) || key?.startsWith(outlinePrefix + prefix)) storage.removeItem(key);
+    const {map,courseId}=getScope(),host=nodes['lesson-progress'];host.replaceChildren();if(map?.courseId!==courseId)return;
+    const lessons=map.files.map(file=>{const lesson=read(file);return [file,{...lesson,topics:visibleTopics(lesson)}];}).filter(([,l])=>l.topics.length);
+    const total=lessons.reduce((sum,[,l])=>sum+l.topics.length,0),done=lessons.reduce((sum,[,l])=>sum+l.topics.filter(k=>l.done.includes(topicIdentity(k))).length,0);
+    host.append(node('p',total?t('{count}/{total} AI topics studied.').replace('{count}',done).replace('{total}',total):t('Analyze a material to start tracking your knowledge points.')));
+    if(total){const meter=node('progress');meter.value=done;meter.max=total;meter.setAttribute('aria-label',t('AI topic progress'));host.append(meter,node('p',Math.round(100*done/total)+'%'));}
+    for(const [file,lesson] of lessons){
+      const list=node('ul');list.className='progress-topic-list';
+      for(const topic of lesson.topics){
+        const studied=lesson.done.includes(topicIdentity(topic));
+        const li=node('li');li.dataset.studied=String(studied);
+        const btn=action(`${studied?'✓ ':'○ '}${localTopic(topic).title}`,()=>{if(onOpenTopic)onOpenTopic(file,topic);else choose(file,topic);});
+        btn.className='secondary progress-topic-btn';
+        li.append(btn);
+        list.append(li);
       }
-    } catch { /* Storage access is optional. */ }
-    if (selected?.courseId === courseId) newSelection(null);
+      host.append(node('h3',lesson.title||file.fileName),list);
+    }
+    const currentGroups=groups();
+    let hasPracticeRecords=false;
+    for(const [key,record] of cached(courseId)?.practices||[]){
+      const recordLanguage=JSON.parse(key).at(-1);
+      const group=currentGroups.find(g=>practiceKey(map.materialRevision,g,recordLanguage)===key);
+      if(!group)continue;
+      const answers=Object.values(record.answers);
+      const verified=answers.filter(a=>['correct','partial','incorrect'].includes(a.status));
+      if(!answers.length) continue;
+      if(verified.length>0) hasPracticeRecords=true;
+      host.append(node('h3',`${t('Lesson practice')} · ${group.title||group.number}`));
+      host.append(node('p',t('{correct}/{total} graded answers correct').replace('{correct}',verified.filter(a=>a.status==='correct').length).replace('{total}',verified.length)));
+      if(answers.length>verified.length) host.append(node('p',`${answers.length-verified.length} · ${t('Awaiting score')}`));
+      for(const q of record.questions){
+        const a=record.answers[q.id];
+        if(a&&['incorrect','partial'].includes(a.status)){host.append(node('p',q.prompt),cite(q.ref,undefined,q.quote));}
+      }
+    }
+    const weak=lessons.flatMap(([file,lesson])=>lesson.quiz.filter(q=>lesson.quizAnswers?.[q.question]!==undefined&&lesson.quizAnswers[q.question]!==q.correct).map(q=>({file,q})));
+    if(weak.length){host.append(node('h3',t('Review missed questions')));for(const {q} of weak){const row=node('p',q.question);row.append(cite(q.ref,undefined,q.quote));host.append(row);}}
+    const exportBtn=get('progress-export-sheet');
+    if(exportBtn)exportBtn.hidden=!(total>0||hasPracticeRecords);
   }
-
-  nodes['lesson-run'].addEventListener('click', () => run());
-  nodes['lesson-outline-start'].addEventListener('click', () => analyzeOutline());
-  nodes['lesson-auto-stop'].addEventListener('click', () => { revoke(getScope().courseId); renderOutline(); });
-  nodes['lesson-bot-minimize'].addEventListener('click', () => {
-    nodes['lesson-bot'].open = false;
-    nodes['lesson-bot-toggle'].focus?.();
+  function buildStudySheet(){
+    const scope=getScope(),{map,courseId}=scope;
+    if(!courseId||map?.courseId!==courseId)return '';
+    const allGroups=groups();
+    const lessons=map.files.map(file=>{const lesson=read(file);return [file,{...lesson,topics:visibleTopics(lesson)}];}).filter(([,l])=>l.topics.length);
+    const total=lessons.reduce((sum,[,l])=>sum+l.topics.length,0);
+    const done=lessons.reduce((sum,[,l])=>sum+l.topics.filter(k=>l.done.includes(topicIdentity(k))).length,0);
+    const lines=[`# ${scope.courseName||t('Course')} — Study Sheet`,'',`${done}/${total} AI topics studied.`,''];
+    for(const group of allGroups){
+      const items=groupTopics(group);
+      if(!items.length)continue;
+      const gHeading=group.number===null?t('Other materials'):`${t('Lesson {number}').replace('{number}',group.number)}${group.title?' · '+group.title:''}`;
+      lines.push(`## ${gHeading}`,'');
+      for(const {file,topic} of items){
+        const studied=read(file).done.includes(topicIdentity(topic));
+        const info=localTopic(topic);
+        const explanation=info.explanation||info.summary||'';
+        lines.push(`- [${studied?'x':' '}] **${info.title}**`);
+        if(explanation)lines.push(`  ${explanation}`);
+        if(topic.ref)lines.push(`  Source: ${file.fileName} · ${locationText(topic.ref)}`);
+        if(topic.quote)lines.push(`  > ${String(topic.quote).replace(/\s+/g,' ').trim()}`);
+        lines.push('');
+      }
+    }
+    const missed=[];
+    for(const [key,record] of cached(courseId)?.practices||[]){
+      const recordLanguage=JSON.parse(key).at(-1);
+      const group=allGroups.find(g=>practiceKey(map.materialRevision,g,recordLanguage)===key);
+      if(!group)continue;
+      for(const q of record.questions||[]){
+        const a=record.answers?.[q.id];
+        if(a&&['incorrect','partial'].includes(a.status))missed.push(q);
+      }
+    }
+    if(missed.length){
+      lines.push('## Missed Practice Questions','');
+      for(const q of missed){
+        const expected=q.kind==='single_choice'?q.options[q.answer]:q.kind==='true_false'?t(q.answer?'True':'False'):q.answer;
+        lines.push(`- **${q.prompt}**`);
+        if(expected!==undefined)lines.push(`  Expected: ${expected}`);
+        if(q.explanation)lines.push(`  ${q.explanation}`);
+        if(q.ref)lines.push(`  Source: ${q.ref.fileName||''} · ${locationText(q.ref)}`);
+        lines.push('');
+      }
+    }
+    return lines.join('\n').trim()+'\n';
+  }
+  function schedule() {
+    const {courseId,map}=getScope();
+    if(!courseId||map?.courseId!==courseId||deleted.has(courseId))return;
+    if(!cached(courseId)){if(!waiting.has(courseId)&&!loading.has(courseId))void hydrate(courseId).then(data=>{if(data)schedule();});return;}
+    if(!permitted(courseId)||waiting.has(courseId)||running||timer)return;
+    if(!map.files.some(f=>f.status==='indexed'&&!isComplete(read(f))&&!failure(f)))return;
+    timer=setTimeout(()=>{timer=null;void analyzeNext();},200);timer.unref?.();
+  }
+  async function locked(name, run) {
+    if(globalThis.navigator?.locks?.request)return navigator.locks.request(name,{ifAvailable:true},lock=>lock?run():false);
+    return run();
+  }
+  function pause(ms,signal) {
+    return new Promise(resolve=>{if(signal.aborted)return resolve();const finish=()=>{clearTimeout(handle);signal.removeEventListener('abort',finish);resolve();};const handle=setTimeout(finish,ms);signal.addEventListener('abort',finish,{once:true});});
+  }
+  async function analyzeNext(preferred) {
+    const scope=getScope(),{courseId,map}=scope;
+    if(!courseId||map?.courseId!==courseId||running||!permitted(courseId)||waiting.has(courseId))return;
+    const file=orderedAnalysisFiles(map.files,read).find(f=>f.status==='indexed'&&!isComplete(read(f))&&!failure(f));
+    if(!file||file.status!=='indexed'||isComplete(read(file)))return;
+    if(needsInvite()){waiting.set(courseId,'invite');notify(courseId);return;}
+    const controller=new AbortController(),job={courseId,fileKey:fileIdentity(file),controller};running=job;notify(courseId);
+    try {
+      const outcome=await locked(`lectureshelf-analysis:${courseId}`,async()=>{
+        // Refresh the exact saved checkpoint under the cross-tab lock.
+        const rows=await storage.load(courseId);
+        if(deleted.has(courseId)||controller.signal.aborted||!permitted(courseId))return true;
+        if(!rows.some(r=>r.type==='permission'&&r.id==='full-text-v6'&&r.value==='auto')) {cached(courseId).permission=null;return true;}
+        const disk=rows.find(r=>r.type===ANALYSIS_RECORD&&r.id===fileIdentity(file))?.value;
+        if(disk?.schema===ANALYSIS_SCHEMA)cached(courseId).files.set(fileIdentity(file),disk);
+        const previous=read(file);
+        if(isComplete(previous))return true;
+        const {record,pages}=await loadPages(file);
+        if(record?.status!=='complete'||!Array.isArray(pages)||record.pageCount!==pages.length)throw Error('incomplete_source');
+        const chunks=allChunks(pages,file),blank=pages.filter(p=>!p.text.trim()).length;
+        if(!chunks.length){failures.set(failKey(file),'invalid_response');return true;}
+        if(previous.next>chunks.length||(previous.total&&previous.total!==chunks.length))throw Error('invalid_progress');
+        let cap=previous.batchCap||64;
+        let draft=analysisDraft(file,map.materialRevision,'en',chunks,previous.next,cap,true);
+        if(!draft)throw Error('invalid_request');
+        if(controller.signal.aborted||deleted.has(courseId)||!permitted(courseId))return true;
+        const request=async current=>{
+          const timeout=AbortSignal.timeout(105000);
+          try {return await sendCourseAI(current,invite(),{signal:AbortSignal.any([controller.signal,timeout])});}
+          catch {return {status:'error',reason:timeout.aborted?'timeout':'network'};}
+        };
+        let result=await request(draft);
+        const retry=result.status!=='ready'&&analysisRetryPlan(result.reason,draft.input.sources.length);
+        if(retry&&!controller.signal.aborted&&!deleted.has(courseId)&&permitted(courseId)){
+          job.retrying=true;notify(courseId);await pause(retry.delay,controller.signal);
+          if(controller.signal.aborted||deleted.has(courseId)||!permitted(courseId))return true;
+          const smaller=analysisDraft(file,map.materialRevision,draft.input.language,chunks,previous.next,retry.maxSources,true);
+          if(smaller){cap=Math.min(cap,retry.maxSources);draft=smaller;result=await request(draft);}
+          job.retrying=false;
+        }
+        if(controller.signal.aborted||deleted.has(courseId)||!permitted(courseId))return true;
+        const current=activeScope(courseId);
+        if(current&&!current.map.files.some(f=>fileIdentity(f)===fileIdentity(file)&&f.status==='indexed'))return true;
+        if(result.status!=='ready') {
+          const reason=result.reason||'disabled';failures.set(failKey(file),reason);
+          const count=(consecutiveFailures.get(courseId)||0)+1;consecutiveFailures.set(courseId,count);
+          if(count>=2||['provider_auth','provider_rate_limit','provider_bad_request','provider_unavailable','network','invite','disabled','emergency_budget','busy'].includes(reason))waiting.set(courseId,reason);
+          return true;
+        }
+        consecutiveFailures.delete(courseId);
+        const next=mergeAnalysis({...previous,...read(file),language:draft.input.language,batchCap:cap},result,draft,blank);
+        try{await saveFile(file,next);}catch{waiting.set(courseId,'storage');failures.set(failKey(file),'storage');}
+        return true;
+      });
+      if(outcome===false)waiting.set(courseId,'busy');
+    } catch(error){if(!controller.signal.aborted&&!deleted.has(courseId))failures.set(failKey(file),error.message==='course_storage_failed'?'storage':'invalid_response');}
+    finally {if(running===job)running=null;notify(courseId);schedule();}
+  }
+  async function startAnalysis(file) {
+    const id=getScope().courseId;if(!id||!await authorize(id))return;
+    if(getScope().courseId!==id)return;
+    waiting.delete(id);consecutiveFailures.delete(id);if(file)failures.delete(failKey(file));else for(const key of failures.keys())if(key.startsWith(`${id}:`))failures.delete(key);
+    if(timer){clearTimeout(timer);timer=null;}notify(id);return analyzeNext(file);
+  }
+  async function ask(question) {
+    const scope=getScope(),id=scope.courseId,map=scope.map,file=activeFile(),scopeFile=chatScope==='material'&&canFocusFile(file),topic=scopeFile&&!scope.reader?activeTopic:null,page=scopeFile&&scope.reader?scope.readerPage:null;
+    if(!id||map?.courseId!==id||chats.has(id)||!question||!await authorize(id)||getScope().courseId!==id||chats.has(id))return;
+    if(needsInvite()){waiting.set(id,'invite');notify(id);return;}
+    const controller=new AbortController();chats.set(id,controller);
+    // Lock the composer and expose Stop before loading course text from storage.
+    render();
+    const previous=courseChat(id),knowledge=map.files.flatMap(f=>read(f).topics);
+    let fullPassages;
+    try { fullPassages=(await Promise.all(map.files.filter(f=>f.status==='indexed'&&(!scopeFile||fileIdentity(f)===fileIdentity(file))).map(f=>loadPages(f)))).flatMap(result=>result.pages||[]); } catch { chats.delete(id); if(getScope().courseId===id){render();nodes['lesson-bot-status'].textContent=t('No indexed text is available for analysis.');} return; }
+    if(controller.signal.aborted||getScope().courseId!==id){chats.delete(id);if(getScope().courseId===id)render();return;}
+    const draft=assistantDraft({map,courseName:scope.courseName,language:scope.language,question,history:previous,topic:topic?{...topic,...topicText(topic,language())}:null,file:scopeFile?file:null,knowledge,fullPassages,scopeFile,page});
+    if(!draft){chats.delete(id);render();nodes['lesson-bot-status'].textContent=t('No indexed text is available for analysis.');return;}
+    nodes['lesson-bot-question'].value=nodes['lesson-chat-question'].value='';
+    const turn={id:crypto.randomUUID(),question,answer:'',status:'pending',createdAt:Date.now(),sources:[],...(scopeFile&&{material:file.fileName,page})};
+    try{
+      const outcome=await locked(`lectureshelf-chat:${id}`,async()=>{
+        const rows=await storage.load(id);if(deleted.has(id)||controller.signal.aborted||!permitted(id))return true;
+        if(!rows.some(r=>r.type==='permission'&&r.id==='full-text-v6'&&r.value==='auto')){cached(id).permission=null;nodes['lesson-bot-question'].value=question;return true;}
+        const existing=rows.find(r=>r.type==='chat')?.value??previous;
+        const history=existing.map(x=>x.status==='pending'?{...x,status:'interrupted'}:x);
+        await saveChat(id,[...history,turn]);notify(id);
+        let completed;
+        try{const result=await sendCourseAI(draft,invite(),{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(55000)])});
+          completed=result.status==='ready'?{...turn,status:'complete',answer:result.answer,sources:result.sources}:{...turn,status:'error',reason:result.reason||'disabled'};
+        }catch{completed={...turn,status:controller.signal.aborted?'interrupted':'error'};}
+        if(controller.signal.aborted)completed={...turn,status:'interrupted'};
+        if(!deleted.has(id))await saveChat(id,[...history,completed]);
+        return true;
+      });
+      if(outcome===false){nodes['lesson-bot-question'].value=question;waiting.set(id,'busy');}
+    }catch{if(!deleted.has(id)){waiting.set(id,'storage');if(getScope().courseId===id)nodes['lesson-bot-question'].value=question;}}
+    finally{chats.delete(id);notify(id);schedule();}
+  }
+  async function discardCourse(id) {
+    practiceBusy.get(id)?.abort();deleted.add(id);try{localStorage.removeItem('lectureshelf:study-position:'+id);}catch{}courses.delete(id);waiting.delete(id);manual.delete(id);if(running?.courseId===id)running.controller.abort();chats.get(id)?.abort();
+    for(const key of failures.keys())if(key.startsWith(`${id}:`))failures.delete(key);
+    try{await storage.deleteCourse(id);}catch{onError(t('Could not remove saved AI data. Close other tabs and try again.'));}
+    // Also clear legacy V5 records, without treating sampled outlines as V6 coverage.
+    try{const prefix='['+JSON.stringify(id)+',';for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(key?.startsWith('lectureshelf:lesson:1:'+prefix)||key?.startsWith('lectureshelf:outline:1:'+prefix)||key==='lectureshelf:course-ai:1:'+id)localStorage.removeItem(key);}}catch{}
+    if(selected?.courseId===id){selected=null;activeTopic=null;render();}
+  }
+  async function discardMaterial(courseId,fileName) {
+    practiceBusy.get(courseId)?.abort();
+    const data=await hydrate(courseId);if(!data)return;
+    if(running?.courseId===courseId&&JSON.parse(running.fileKey)[0]===fileName)running.controller.abort();
+    try { const rows=await storage.load(courseId); for(const row of rows) if(['file',ANALYSIS_RECORD].includes(row.type)&&JSON.parse(row.id)[0]===fileName){data.files.delete(row.id);await storage.remove(courseId,row.type,row.id);} } catch{onError(t('Could not remove saved AI data. Close other tabs and try again.'));}
+  }
+  nodes['lesson-ask-material'].addEventListener('click',()=>focusMaterial());
+  nodes['lesson-bot-scope'].addEventListener('click',()=>{chatScope=chatScope==='material'?'course':'material';render();nodes['lesson-bot-question'].focus?.();});
+  nodes['lesson-run'].addEventListener('click',()=>startAnalysis(activeFile()));
+  get('lesson-reanalyze')?.addEventListener?.('click',async()=>{
+    const file=activeFile();
+    if(!file||running)return;
+    await saveFile(file,blankAnalysis(language()));
+    failures.delete(failKey(file));
+    activeTopic=null;
+    return startAnalysis(file);
   });
-  nodes['lesson-original'].addEventListener('click', () => { const file = activeFile(); if (file) return openOriginal(file); });
-  nodes['lesson-bot-form'].addEventListener('submit', event => {
-    event.preventDefault();
-    const question = nodes['lesson-bot-question'].value.trim().slice(0, 300).toWellFormed().trim();
-    if (question) return run({ question });
-  });
-  return { select: newSelection, reset: () => newSelection(null), render, renderOutline, renderProgress, discardCourse,
-    permit, schedule, topicsFor: file => read(file).topics, selectTopic(file, topic) { newSelection(file, false); showTopic(topic); },
-    isSelected(fileName, hash) { const file = activeFile(); return file?.fileName === fileName && file.hash === hash; },
-    focusAssistant() { nodes['lesson-bot'].open = true; nodes['lesson-bot-question'].focus?.(); } };
+  nodes['lesson-outline-start'].addEventListener('click',()=>startAnalysis());
+  get('lesson-outline-ai-cta')?.addEventListener?.('click',()=>startAnalysis());
+  nodes['lesson-auto-stop'].addEventListener('click',()=>revoke(getScope().courseId));
+  nodes['lesson-original'].addEventListener('click',()=>{const file=activeFile();if(file)return openOriginal(file);});
+  nodes['lesson-knowledge'].addEventListener('click',()=>{onKnowledge();render();});
+  nodes['lesson-bot-minimize'].addEventListener('click',()=>{nodes['lesson-bot'].open=false;nodes['lesson-bot-toggle'].focus?.();});
+  nodes['lesson-bot-expand'].addEventListener('click',()=>{const expanded=nodes['lesson-bot'].dataset.expanded!=='true';nodes['lesson-bot'].dataset.expanded=String(expanded);nodes['lesson-bot-expand'].setAttribute('aria-pressed',String(expanded));});
+  nodes['lesson-bot-stop'].addEventListener('click',()=>chats.get(getScope().courseId)?.abort());
+  nodes['lesson-ai-invite'].addEventListener('change',()=>{invite();waiting.delete(getScope().courseId);schedule();});
+  for(const [form,input] of [['lesson-bot-form','lesson-bot-question'],['lesson-chat-form','lesson-chat-question']]){
+    nodes[form].addEventListener('submit',event=>{event.preventDefault();const question=clip(nodes[input].value,1200);if(question)return ask(question);});
+    nodes[input].addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!nodes[input].disabled)nodes[form].requestSubmit?.();}});
+  }
+  return {resumeLearning,select:newSelection,reader(file){newSelection(file,false,true);},reset(){practice=null;selected=null;activeTopic=null;chatScope='course';nodes['lesson-bot'].open=false;render();},render,renderOutline,renderProgress,buildStudySheet,discardCourse,discardMaterial,
+    clearWaiting(id){if(id){waiting.delete(id);consecutiveFailures.delete(id);for(const key of failures.keys())if(key.startsWith(`${id}:`))failures.delete(key);notify(id);schedule();}},
+    permit,revoke,schedule,topicsFor:file=>visibleTopics(read(file)),conceptsFor:file=>materialConcepts(file,'files'),selectTopic(file,topic){newSelection(file,false);showTopic(topic);},
+    isSelected(fileName,hash){const file=activeFile();return file?.fileName===fileName&&file.hash===hash;},focusAssistant(){nodes['lesson-bot'].open=true;render();nodes['lesson-bot-question'].focus?.();}};
 }

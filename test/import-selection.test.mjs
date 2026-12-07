@@ -157,6 +157,7 @@ async function mockOriginalPdf(_courseId, _fileName, _hash, readBytes) {
 }
 
 const fetchMocks = new WeakMap();
+const courseStores = new WeakMap();
 
 async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), loadOriginal = mockOriginalPdf) {
   const appUrl = new URL('../src/main.js', import.meta.url);
@@ -188,8 +189,24 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
       + 'export function studyProgress(...args) { return globalThis.selectionTestStudyProgress(...args); }'
       + 'export function buildCourseMap(...args) { return globalThis.selectionTestBuildCourseMap(...args); }',
   );
+  const courseStoreAdapter = 'data:text/javascript,export const createCourseStore = () => globalThis.selectionTestCourseStore';
+  if (!courseStores.has(backend)) {
+    const rows = new Map();
+    const key = (...parts) => JSON.stringify(parts);
+    courseStores.set(backend, {
+      async load(courseId) { return [...rows.values()].filter(row => row.courseId === courseId); },
+      async put(courseId, type, id, value) { rows.set(key(courseId, type, id), structuredClone({ courseId, type, id, value })); },
+      async remove(courseId, type, id) { rows.delete(key(courseId, type, id)); },
+      async deleteCourse(courseId) {
+        for (const [id, row] of rows) if (row.courseId === courseId) rows.delete(id);
+      },
+    });
+  }
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (specifier === './shelf-course-store.mjs') {
+        return { url: courseStoreAdapter, format: 'module', shortCircuit: true };
+      }
       if (context.parentURL === appUrl.href) {
         if (specifier === './shelf-indexeddb.mjs') {
           return { url: fakeAdapter, shortCircuit: true };
@@ -212,6 +229,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
     let candidateButtons;
     return {
       hidden: true,
+      style: {},
       value: '',
       handlers: {},
       children: [],
@@ -285,6 +303,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
     documentElement: element('html'), querySelectorAll: () => [languageLabel, ...copyLabels.map(([id]) => get(id))] };
   get('folder-input').webkitdirectory = true;
   globalThis.selectionTestBackend = backend;
+  globalThis.selectionTestCourseStore = courseStores.get(backend);
   globalThis.selectionTestKindForFileName = extractApi.kindForFileName;
   globalThis.selectionTestSourceUnit = extractApi.sourceUnit;
   globalThis.selectionTestListExtractedPages = extractApi.listExtractedPages;
@@ -302,6 +321,7 @@ async function openApp(t, backend, fetchResponse = async () => ({ ok: false }), 
     hook.deregister();
     delete globalThis.document;
     delete globalThis.selectionTestBackend;
+    delete globalThis.selectionTestCourseStore;
     delete globalThis.selectionTestKindForFileName;
     delete globalThis.selectionTestSourceUnit;
     delete globalThis.selectionTestListExtractedPages;
@@ -368,28 +388,43 @@ test('choosing a file shows a cited AI lesson, quiz and progress by learned topi
     requests.push(input.study);
     const { schema, requestId, courseId, materialRevision, language } = input;
     const evidence = { sourceId: 's1', quote };
-    const asking = input.study.operation === 'ask';
+    const asking = input.study.operation === 'assistant';
     return Response.json({ schema, requestId, courseId, materialRevision, language, title: asking ? '' : 'Understanding conjunction',
-      topics: asking ? [] : [{ title: 'Both operands', explanation: 'Test the left and right propositions individually.', evidence }],
+      topics: asking ? [] : [{ title: 'Both operands', explanation: 'Test the left and right propositions individually.', translations: { en: { title: 'Both operands', explanation: 'Test the left and right propositions individually.' }, zh: { title: '两个操作数', explanation: '分别检查左右命题。' }, ms: { title: 'Kedua-dua operan', explanation: 'Semak setiap proposisi.' } }, evidence }],
       quiz: asking ? [] : [{ question: 'How many operands must be true?', options: ['Both', 'One', 'None'], correct: 0,
         explanation: 'Both are required.', evidence }], answer: asking ? 'Check both propositions.' : '', evidence: asking ? [evidence] : [] });
   });
   await courseCard(get, courseId).children[1].children[0].click();
   await get('study-file-list').children[0].children[0].click();
   assert.equal(get('lesson-title').textContent, material);
-  assert.equal(get('original-reader').hidden, true);
+  assert.equal(get('original-reader').hidden, false);
+  await get('lesson-knowledge').click();
   await get('lesson-run').click();
-  assert.equal(get('lesson-title').textContent, 'Understanding conjunction');
-  assert.match(get('lesson-detail').children[1].textContent, /individually/u);
-  await get('lesson-detail').children.at(-1).click();
+  assert.equal(get('lesson-title').textContent, 'Understanding conjunction', JSON.stringify([get('lesson-status').textContent, get('lesson-course-notice').textContent, requests]));
+  const topic = () => get('lesson-topics').children[0];
+  await topic().children[0].click();
+  assert.equal(topic().children[1].hidden, false);
+  assert.match(topic().children[1].children[1].children[0].textContent, /individually/u);
+  await topic().children[1].children[0].children[1].click();
+  assert.equal(topic().children[0].textContent, '两个操作数');
+  assert.equal(requests.length, 1);
+  await topic().children[1].children[0].children[0].click();
+  await topic().children[1].children.at(-1).children.at(-1).click();
   const quiz = get('lesson-quiz').children[0];
   await quiz.children[1].children[0].click();
   assert.match(quiz.children[2].textContent, /Correct/u);
   assert.match(get('lesson-progress').children[0].textContent, /1\/1 AI topics studied/u);
-  get('lesson-bot-question').value = 'How should I check it?';
-  await get('lesson-bot-form').handlers.submit({ preventDefault() {} });
+  await topic().children[1].children.at(-1).children[1].click();
+  for (let i = 0; i < 15 && get('lesson-bot-answer').children.length < 2; i++) await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 15 && !get('lesson-bot-stop').hidden; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests[1].topic, 'Both operands');
-  assert.match(get('lesson-bot-answer').children[1].textContent, /Check both propositions/u);
+  assert.match(get('lesson-bot-answer').children[1].children[1].textContent, /Check both propositions/u);
+  await get('lesson-bot-scope').click();
+  get('lesson-bot-question').value = 'Can you explain why?';
+  assert.equal(get('lesson-bot').open, true);
+  await get('lesson-bot-form').handlers.submit({ preventDefault() {} });
+  assert.deepEqual(requests[2].history, [{ question: requests[1].question, answer: 'Check both propositions.' }]);
+  assert.deepEqual(get('lesson-bot-answer').children.map(({ dataset }) => dataset.role), ['learner', 'assistant', 'learner', 'assistant']);
   get('lesson-bot').open = true;
   get('lesson-bot-minimize').click();
   assert.equal(get('lesson-bot').open, false);
@@ -407,7 +442,7 @@ test('AI import enables automatic outline after indexing and puts AI knowledge p
     const { study, schema, requestId, courseId, materialRevision, language } = JSON.parse(request.body);
     actual.resolve(study.operation);
     return Response.json({ schema, requestId, courseId, materialRevision, language, title: 'Introduction to propositions',
-      topics: [{ title: 'Truth values', explanation: 'A proposition can have either a true or false value.',
+      topics: [{ title: 'Truth values', explanation: 'A proposition can have either a true or false value.', translations: { en: { title: 'Truth values', explanation: 'A proposition can have either a true or false value.' }, zh: { title: '真值', explanation: '命题的真值可以是真或假。' }, ms: { title: 'Nilai kebenaran', explanation: 'Proposisi boleh benar atau palsu.' } },
         evidence: { sourceId: 's1', quote: phrase } }], quiz: [], answer: '', evidence: [] });
   });
   globalThis.selectionTestExtractDocument = realExtractDocument;
@@ -418,17 +453,20 @@ test('AI import enables automatic outline after indexing and puts AI knowledge p
   get('file-input').handlers.change();
   chooseDestination(get, 'new', 'Formal reasoning');
   await get('import-confirm-ai').click();
-  assert.match(get('lesson-auto-status').textContent, /once local indexing finishes/u);
+  assert.match(get('lesson-course-notice').textContent, /materials analyzed|indexing/u);
   const operation = await Promise.race([actual.promise, new Promise((_, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Automatic outline did not run')), 4200);
+    const timeout = setTimeout(() => reject(new Error('Automatic outline did not run: ' + get('lesson-course-notice').textContent)), 4200);
     timeout.unref?.();
   })]);
-  assert.equal(operation, 'course');
-  for (let i = 0; i < 10 && !get('lesson-auto-status').textContent.includes('1/1'); i++) await new Promise(resolve => setImmediate(resolve));
-  assert.match(get('lesson-auto-status').textContent, /1\/1 materials sampled/u);
+  assert.equal(operation, 'analyze');
+  for (let i = 0; i < 10 && !get('lesson-course-notice').textContent.includes('1/1'); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.match(get('lesson-course-notice').textContent, /1\/1 materials analyzed/u);
   const fileRow = get('study-file-list').children[0];
   await fileRow.children[0].click();
-  assert.equal(fileRow.children.find(child => child.children[0]?.textContent === 'AI knowledge points').open, true);
+  const tree = get('lesson-outline').children[0];
+  assert.ok(tree.children[1].children.some(row => row.children.some(button => /Truth values/u.test(button.textContent ?? ''))));
+  assert.equal(get('original-reader').hidden, false);
+  await get('lesson-knowledge').click();
   assert.equal(get('lesson-topics').children[0].children[0].textContent, 'Truth values');
 });
 
@@ -1103,7 +1141,7 @@ test('Word imports through picker, drop and folder after consent, then opens and
   const paragraph = get('original-content').children[0].children[4];
   assert.equal(paragraph.getAttribute('aria-current'), 'location');
   assert.equal(paragraph.textContent, wordCode);
-  await get('original-controls').children[0].click();
+  await get('original-controls').children.find(({ textContent }) => textContent === 'Download original').click();
   assert.equal(downloads.at(-1).name, `picker.${oldHash.slice(0, 12)}.docx`);
   assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), original);
 });
@@ -1176,7 +1214,7 @@ test('mixed Office and Lean imports restore literal search and open the cited Po
   await controls.find(({ textContent }) => textContent === 'Previous slide').click();
   assert.match(reopened('original-status').textContent, /^Slide 2 \/ 4/);
   assert.match(reopened('original-content').children[0].textContent, /No indexable text/);
-  await controls[0].click();
+  await controls.find(({ textContent }) => textContent === 'Download original').click();
   assert.equal(second.downloads.at(-1).name, `lecture.${oldHash.slice(0, 12)}.pptx`);
   assert.deepEqual(new Uint8Array(await second.downloads.at(-1).blob.arrayBuffer()), original);
 });
@@ -1463,16 +1501,15 @@ test('Teacher materials sorts naturally or by active import date and filters onl
   const files = () => get('study-file-list').children.map(({ children }) => children[0].textContent);
   const alphabetical = ['Week 1.txt', 'Week 2.docx', 'Week 3.lean', 'Week 10.md'];
   assert.deepEqual(files(), alphabetical);
-  const heading = get('study-file-list').children[3].children[2].children[1].children[0].children[0];
-  assert.equal(heading.textContent, '<em>Heading</em>');
-  assert.equal(heading.innerHTML, undefined);
+  assert.deepEqual(get('study-file-list').children[3].children.at(-1).children.map(child => child.textContent),
+    ['Key concepts', 'Download original']);
   const wordRow = rowFor(get('entry-list'), 'Week 2.docx');
   assert.equal(wordRow.querySelector('.source-details').hidden, false);
   assert.equal(Boolean(wordRow.querySelector('.source-details').open), false);
   assert.ok(pageItemsOf(wordRow).length > 0);
-  await get('study-file-list').children[1].children.at(-1).click();
+  await get('study-file-list').children[1].children.at(-1).children.at(-1).click();
   assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), word);
-  await get('study-file-list').children[2].children.at(-1).click();
+  await get('study-file-list').children[2].children.at(-1).children.at(-1).click();
   assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), lean);
 
   const entries = await listCourseEntries(backend, courseId);
@@ -1532,17 +1569,14 @@ test('Teacher materials shows ordinary PDF headings, scoped to the open course, 
   const files = get('study-file-list');
   const [handout] = files.children;
   assert.equal(handout.children[0].textContent, 'handout.pdf');
-  assert.deepEqual(handout.children[2].children[1].children.map(row => row.children[0].textContent), [
-    'LECTURE SHELF SAMPLE', heading, 'Third page summary',
-  ]);
-  assert.equal(Boolean(handout.children[2].open), false);
+  assert.deepEqual(handout.children.at(-1).children.map(child => child.textContent), ['Key concepts', 'Download original']);
   assert.ok(handout.children.every(({ textContent }) => !(textContent ?? '').includes('quadratic funding notes')));
   const row = rowFor(get('entry-list'), 'handout.pdf');
   const source = row.querySelector('.source-details');
   assert.equal(source.hidden, false);
   assert.equal(Boolean(source.open), false);
   assert.equal(pageItemsOf(row).length, 3);
-  await handout.children.at(-1).click();
+  await handout.children.at(-1).children.at(-1).click();
   assert.deepEqual(new Uint8Array(await downloads.at(-1).blob.arrayBuffer()), pdf);
 
   const query = get('study-material-query');
@@ -1689,7 +1723,7 @@ test('deleting the last course discards its pending import and extraction', { ti
   const signal = await started.promise;
   const heldFile = Promise.withResolvers();
   get('file-input').files = [{ name: 'late.txt', arrayBuffer: () => heldFile.promise }];
-  get('file-input').handlers.change();
+  await get('file-input').handlers.change();
   chooseDestination(get, courseId);
   const importing = get('import-confirm').click();
   try {
@@ -2319,13 +2353,13 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   };
   const files = get('study-file-list').children;
   get('tutor-question').value = 'What is retrieval practice?';
-  await files[0].children.at(-2).click();
-  assert.match(context.textContent, /^File · Week 1 recall\.pdf/);
+  await files[0].children[0].click();
+  assert.match(context.textContent, /^Week 1 recall\.pdf/);
   assert.equal(get('tutor-explain').hidden, false);
   const controls = get('original-controls').children;
   await preview();
   assert.match(excerpts.children[1].textContent, /Page 1.*strengthens recall/);
-  await controls[2].click();
+  await controls.find(({ textContent }) => textContent === 'Next page').click();
   assert.match(context.textContent, /Page 2$/);
   assert.equal(sendForm.hidden, true);
   assert.equal(excerpts.children.length, 0);
@@ -2337,7 +2371,7 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   const pendingSend = send();
   const signal = await mockEntered.promise;
   assert.equal(sent[0].sources[0].excerpt, pdfPages[1]);
-  await controls[1].click();
+  await controls.find(({ textContent }) => textContent === 'Previous page').click();
   assert.equal(signal.aborted, true);
   mockReply.resolve();
   await pendingSend;
@@ -2346,28 +2380,28 @@ test('reader navigation invalidates Tutor previews and prefers the visible commi
   const heldPreview = holdNextResult(t, backend);
   const previousPreview = preview();
   await heldPreview.ready;
-  await controls[2].click();
+  await controls.find(({ textContent }) => textContent === 'Next page').click();
   heldPreview.release();
   await previousPreview;
   assert.equal(sendForm.hidden, true);
   assert.equal(excerpts.children.length, 0);
 
   const heldLocation = holdNextResult(t, backend);
-  const previousPage = controls[1].click();
+  const previousPage = controls.find(({ textContent }) => textContent === 'Previous page').click();
   await heldLocation.ready;
   assert.match(context.textContent, /Page 1$/);
   const pendingPreview = preview();
   assert.equal(sendForm.hidden, true);
-  await controls[2].click();
+  await controls.find(({ textContent }) => textContent === 'Next page').click();
   heldLocation.release();
   await Promise.all([previousPage, pendingPreview]);
   assert.match(context.textContent, /Page 2$/);
   assert.equal(sendForm.hidden, true);
 
-  await files[1].children.at(-2).click();
+  await files[1].children[0].click();
   await preview();
   assert.match(excerpts.children[1].textContent, /Line 1\b.*checks recall/);
-  await get('original-controls').children[2].click();
+  await get('original-controls').children.find(({ textContent }) => textContent.startsWith('Next ')).click();
   assert.match(get('original-status').textContent, /Lines 81–82/);
   assert.match(context.textContent, /Line 82$/);
   assert.equal(sendForm.hidden, true);
@@ -2436,9 +2470,9 @@ test('Study Space switches between partial files, exact original locations and a
   assert.deepEqual(fileList.children.map((row) => row.children[0].textContent), [notes, slides]);
   assert.match(get('study-coverage').textContent, /Partial coverage.*1\/2/);
   assert.match(fileList.children[1].children[1].textContent, /Partial coverage.*1\/2/);
-  const firstOpen = fileList.children[1].children.at(-2).click();
+  const firstOpen = fileList.children[1].children[0].click();
   const firstSignal = await firstPage.promise;
-  await get('original-controls').children[2].click();
+  await get('original-controls').children.find(({ textContent }) => textContent === 'Next page').click();
   assert.equal(firstSignal.aborted, true);
   assert.equal(get('original-content').children[0].dataset.page, '2');
   assert.equal(get('tutor-context').hidden, false);

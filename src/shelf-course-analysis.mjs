@@ -54,15 +54,21 @@ export async function requestCourseAnalysis(draft, invite, { fetcher = globalThi
 }
 
 export async function openOrganizationRequest(input, invite, { fetcher = globalThis.fetch, signal } = {}) {
+  let sessionFailed = false;
   if (!invite) {
-    const session = await fetcher(LOCAL_STUDY_SESSION, { method: 'POST', credentials: 'same-origin', redirect: 'error', signal });
-    if (!session.ok) return { status: 'disabled', reason: 'local_session' };
+    const session = await fetcher(LOCAL_STUDY_SESSION, { method: 'POST', credentials: 'same-origin', redirect: 'error', signal }).catch(() => null);
+    sessionFailed = !session?.ok;
   }
   const headers = { 'Content-Type': 'application/json', ...(invite && { 'X-Tutor-Invite': invite }) };
   const send = (path, body, extra) => fetcher(path, { method: 'POST', headers: { ...headers, ...extra },
     cache: 'no-store', redirect: 'error', credentials: 'same-origin', signal, body });
   const ready = await send(ORGANIZATION_READINESS_API);
-  if (!ready.ok || (await ready.json()).status !== 'ready') return { status: 'disabled' };
+  const readyPayload = await ready.json().catch(() => null);
+  if (!ready.ok || readyPayload?.status !== 'ready') {
+    return readyPayload?.reason
+      ? { status: 'disabled', reason: readyPayload.reason }
+      : sessionFailed ? { status: 'disabled', reason: 'local_session' } : { status: 'disabled' };
+  }
   const body = JSON.stringify(input);
   const approval = await send(ORGANIZATION_CONSENT_API, body);
   if (!approval.ok) return { status: 'error', reason: await approval.json().then(value => value.reason, () => undefined) };

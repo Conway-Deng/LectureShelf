@@ -9,27 +9,71 @@
 <body>
   <main class="shell">
     <header class="workspace-header">
-      <h1>LectureShelf</h1>
-      <button id="course-tour-help" class="secondary" type="button" hidden>Quick tour</button>
-      <label for="workspace-language">
-        <span data-copy>Language</span>
-        <select id="workspace-language">
-          <option value="en" lang="en" selected>English</option>
-          <option value="ms" lang="ms">Bahasa Melayu</option>
-          <option value="zh" lang="zh">中文</option>
-        </select>
-      </label>
-    </header>
-    <p id="workspace-loading" class="status" role="status" data-copy>Loading courses…</p>
-    <section id="app" class="app" hidden>
+      <h1><span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M5 7c4-1 7 0 11 3 4-3 7-4 11-3v18c-4-1-7 0-11 3-4-3-7-4-11-3V7Z" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/><path d="M16 10v17M23 3v7m-3.5-3.5h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>LectureShelf</h1>
       <nav class="workspace-nav" aria-labelledby="workspace-nav-label">
         <span id="workspace-nav-label" class="visually-hidden" data-copy>Course workspace</span>
-        <button id="nav-courses" type="button" aria-controls="courses-view" aria-current="page" data-copy>My courses</button>
-        <button id="nav-import" type="button" aria-controls="import-view" data-copy>Import</button>
-        <button id="nav-study" type="button" aria-controls="study-view" data-copy>Study Space</button>
-        <button id="nav-progress" type="button" aria-controls="progress-view" data-copy>Progress</button>
+        <button id="nav-courses" type="button" aria-controls="courses-view" aria-current="page"><svg class="nav-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="2.5" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4"/><rect x="9" y="2.5" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4"/><rect x="2" y="9.5" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4"/><rect x="9" y="9.5" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4"/></svg><span data-copy>My courses</span></button>
+        <button id="nav-import" type="button" aria-controls="import-view"><svg class="nav-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 10V2.5m0 0L5.2 5.3M8 2.5l2.8 2.8M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-copy>Import</span></button>
+        <button id="nav-study" type="button" aria-controls="study-view"><svg class="nav-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 3.5c2-.5 3.5 0 5.5 1.5 2-1.5 3.5-2 5.5-1.5v9c-2-.5-3.5 0-5.5 1.5-2-1.5-3.5-2-5.5-1.5v-9Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 5v8.5" stroke="currentColor" stroke-width="1.4"/></svg><span data-copy>Study Space</span></button>
+        <button id="nav-progress" type="button" aria-controls="progress-view"><svg class="nav-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 12.5V9.5m5 3V4.5m5 8V7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span data-copy>Progress</span></button>
       </nav>
+      <div class="header-utilities">
+        <button id="ai-status-pill" class="secondary ai-status-pill" type="button" data-ai-state="local" aria-haspopup="dialog" aria-controls="ai-settings-dialog"><span class="status-dot" aria-hidden="true"></span><span id="ai-status-label" data-copy>Local mode</span></button>
+        <button id="course-tour-help" class="secondary" type="button" hidden>Quick tour</button>
+        <label for="workspace-language">
+          <span class="visually-hidden" data-copy>Language</span>
+          <select id="workspace-language" aria-label="Language">
+            <option value="en" lang="en" selected>English</option>
+            <option value="ms" lang="ms">Bahasa Melayu</option>
+            <option value="zh" lang="zh">中文</option>
+          </select>
+        </label>
+        <div id="auth-user-menu" class="auth-user-menu" hidden>
+          <span id="auth-user-name" class="auth-user-name">Example</span>
+          <button id="auth-sign-out" class="secondary auth-sign-out" type="button" data-copy>Sign out</button>
+        </div>
+      </div>
+    </header>
+    <p id="workspace-loading" class="status" role="status" data-copy>Loading courses…</p>
+    <section id="auth-gate" class="auth-gate" aria-labelledby="auth-heading" hidden>
+      <div class="auth-card card">
+        <div class="auth-brand">
+          <span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M5 7c4-1 7 0 11 3 4-3 7-4 11-3v18c-4-1-7 0-11 3-4-3-7-4-11-3V7Z" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/><path d="M16 10v17M23 3v7m-3.5-3.5h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+          <div>
+            <h2 id="auth-heading" data-copy>Welcome to LectureShelf</h2>
+            <p class="hint" data-copy>Sign in to open your source-grounded AI study workspace.</p>
+          </div>
+        </div>
+        <div class="auth-tabs" role="tablist" aria-label="Account access">
+          <button id="auth-tab-login" type="button" aria-pressed="true" data-copy>Sign in</button>
+          <button id="auth-tab-register" type="button" class="secondary" aria-pressed="false" data-copy>Register</button>
+        </div>
+        <form id="auth-form" class="auth-form">
+          <label id="auth-name-wrap" hidden>
+            <span data-copy>Display name</span>
+            <input id="auth-name" type="text" maxlength="60" autocomplete="name" placeholder="Example">
+          </label>
+          <label>
+            <span data-copy>Email</span>
+            <input id="auth-email" type="email" value="example@123.com" autocomplete="email" required>
+          </label>
+          <label>
+            <span data-copy>Password</span>
+            <input id="auth-password" type="password" value="123" autocomplete="current-password" required>
+          </label>
+          <p id="auth-error" class="auth-error" role="alert" hidden></p>
+          <button id="auth-submit" type="submit" class="primary" data-copy>Sign in</button>
+        </form>
+        <div class="auth-demo-box">
+          <p class="hint" data-copy>Demo account pre-filled: example@123.com · Password: 123</p>
+          <button id="auth-demo-quick" type="button" class="secondary" data-copy>Continue as Example</button>
+        </div>
+      </div>
+    </section>
+    <section id="app" class="app" hidden>
+
       <div id="course-sidebar" class="workspace-column" hidden>
+      <button id="course-navigation-toggle" class="secondary" type="button" aria-expanded="true" aria-controls="course-select chapter-nav" data-copy>Course materials</button>
       <section class="courses card">
         <h2 data-copy>Courses</h2>
         <label class="course-select-label">
@@ -41,13 +85,19 @@
         <h2 id="chapter-heading" data-copy>Course materials</h2>
         <div class="study-switch" role="group" aria-labelledby="study-browse-label">
           <span id="study-browse-label" class="visually-hidden" data-copy>Browse course materials</span>
-          <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-materials" data-copy>By material</button>
-          <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>AI outline</button>
+          <button id="study-files" class="secondary" type="button" aria-pressed="true" aria-controls="study-materials" data-copy>Materials</button>
+          <button id="study-topics" class="secondary" type="button" aria-pressed="false" aria-controls="study-topic-list" data-copy>Course outline</button>
         </div>
-        <p id="study-coverage" class="status" role="status"></p>
-        <p id="lesson-auto-status" class="status" role="status"></p>
-        <div id="organization-preview-root" hidden></div>
+
         <div id="study-materials">
+          <p id="study-coverage" class="status" role="status"></p>
+          <p id="lesson-course-notice" class="course-analysis-notice" role="status" aria-live="polite" hidden></p>
+
+          <div id="organization-preview-root" hidden></div>
+          <button id="lesson-outline-start" type="button" data-copy>Generate AI outline</button>
+          <button id="lesson-auto-stop" class="secondary" type="button" hidden data-copy>Stop automatic AI analysis</button>
+
+          <section id="lesson-whats-new" class="recent-analysis" hidden></section>
           <div id="study-material-controls" class="search-controls" hidden>
             <label><span data-copy>Filter course files</span><input id="study-material-query" type="search" autocomplete="off"></label>
             <label><span data-copy>Sort files</span><select id="study-material-sort">
@@ -59,11 +109,9 @@
           <ul id="study-file-list" class="chapters"></ul>
         </div>
         <div id="study-topic-list" hidden>
-          <button id="lesson-outline-start" type="button" data-copy>Generate AI outline</button>
-          <button id="lesson-auto-stop" class="secondary" type="button" hidden data-copy>Stop automatic AI analysis</button>
-          <p id="lesson-outline-status" role="status" class="status"></p>
+          <button id="lesson-outline-ai-cta" type="button" class="primary outline-ai-cta" hidden data-copy>Enable course AI</button>
           <ol id="lesson-outline" class="lesson-outline"></ol>
-          <details class="lesson-legacy">
+          <details class="lesson-legacy" hidden>
             <summary data-copy>Extra local study tools</summary>
           <div class="course-analysis-controls" hidden>
             <div class="course-analysis-header">
@@ -88,8 +136,34 @@
       </nav>
       </div>
 
-      <div class="workspace-column">
+      <div id="workspace-admin-column" class="workspace-column">
       <section id="courses-view" aria-labelledby="courses-heading">
+        <div class="welcome-hero">
+          <div class="hero-copy">
+            <span class="hero-kicker" data-copy>YOUR AI LEARNING SPACE</span>
+            <h2 data-copy>Your course evolves. So does your learning.</h2>
+            <p data-copy>Bring your lectures and labs together. AI turns them into a living, source-grounded learning workspace.</p>
+            <div class="hero-actions">
+              <button id="hero-import" type="button" class="primary" data-copy>Import course materials</button>
+              <button id="hero-try-sample" type="button" class="secondary" data-copy>Try sample course</button>
+            </div>
+          </div>
+          <div class="hero-art" aria-hidden="true"><svg viewBox="0 0 270 190" fill="none"><rect x="36" y="44" width="142" height="120" rx="13" fill="#F4F4F5" transform="rotate(-9 36 44)"/><rect x="61" y="29" width="144" height="122" rx="13" fill="white" stroke="#E4E4E7"/><rect x="79" y="49" width="64" height="9" rx="4.5" fill="#18181B"/><rect x="79" y="69" width="100" height="6" rx="3" fill="#D4D4D8"/><rect x="79" y="83" width="78" height="6" rx="3" fill="#E4E4E7"/><rect x="79" y="101" width="105" height="32" rx="8" fill="#EEF2FF"/><path d="M91 117l6 6 11-13m10 7h53" stroke="#4F46E5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><rect x="177" y="119" width="60" height="46" rx="12" fill="#18181B"/><path d="M207 129v26m-13-13h26m-22-9 18 18m0-18-18 18" stroke="white" stroke-width="1.5" stroke-linecap="round"/><circle cx="230" cy="35" r="5" fill="#A5B4FC"/><path d="M223 57v18m-9-9h18" stroke="#818CF8" stroke-width="2" stroke-linecap="round"/></svg></div>
+          <ol class="hero-steps">
+            <li>
+              <strong data-copy>Step 1 · Add your slides or notes</strong>
+              <span data-copy>Drop PDF, Word, PowerPoint, Markdown, TXT, or Lean files. Originals stay private on your device.</span>
+            </li>
+            <li>
+              <strong data-copy>Step 2 · Read & search with exact sources</strong>
+              <span data-copy>Search across all course files and jump straight to the exact page, slide, or paragraph.</span>
+            </li>
+            <li>
+              <strong data-copy>Step 3 · Study concepts & practice</strong>
+              <span data-copy>Organize topics with AI, quiz yourself, and track what you have mastered.</span>
+            </li>
+          </ol>
+        </div>
         <div class="course-dashboard-heading">
           <h2 id="courses-heading" data-copy>My courses</h2>
           <button id="add-materials" type="button" class="primary" data-copy>Add materials</button>
@@ -98,6 +172,7 @@
         <ul id="course-cards" class="course-cards"></ul>
       </section>
       <section id="import-feedback" class="card" aria-label="Import results" hidden>
+        <button id="import-feedback-dismiss" type="button" class="secondary icon-close" aria-label="Dismiss" title="Dismiss"><span aria-hidden="true">×</span></button>
         <p id="import-index-status" class="status" role="status" hidden></p>
         <details id="import-index-details" class="pending-files" hidden>
           <summary data-copy>Indexing details</summary>
@@ -113,12 +188,15 @@
       <div id="import-view" class="workspace-column" hidden>
       <section class="import card" aria-labelledby="import-heading">
         <h2 id="import-heading" tabindex="-1" data-copy>Add materials</h2>
+        <p class="step-label" data-copy>Step 1 · Choose files</p>
         <div id="import-drop" class="import-drop">
+          <span class="import-drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M12 16V5m0 0-4 4m4-4 4 4M4 15v2a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           <p class="import-drop-title" data-copy>Drop files here</p>
           <p id="import-formats" class="hint" data-copy>PDF, Word (.docx), PowerPoint (.pptx), TXT, Markdown (.md, .markdown), and Lean (.lean)</p>
           <div class="import-pickers">
             <button id="choose-files" type="button" class="primary" aria-describedby="import-formats" data-copy>Choose files</button>
             <button id="folder-picker" type="button" class="secondary" aria-describedby="import-formats" hidden data-copy>Choose folder</button>
+            <button id="import-try-sample" type="button" class="secondary" data-copy>Try sample course</button>
             <input id="file-input" type="file" accept=".pdf,.docx,.pptx,.txt,.md,.markdown,.lean" multiple hidden>
             <input id="folder-input" type="file" webkitdirectory multiple hidden>
           </div>
@@ -133,9 +211,12 @@
           </details>
         </div>
         <div id="import-destination" hidden>
-          <h3 data-copy>Review selection</h3>
-          <p id="import-target-summary"></p>
-          <button id="import-change" class="secondary" type="button" aria-controls="import-target-choice" aria-expanded="false" data-copy>Change</button>
+          <p class="step-label" data-copy>Step 2 · Choose course</p>
+          <h3 class="visually-hidden" data-copy>Review selection</h3>
+          <div class="import-destination-row">
+            <p id="import-target-summary"></p>
+            <button id="import-change" class="secondary" type="button" aria-controls="import-target-choice" aria-expanded="false" data-copy>Change</button>
+          </div>
           <label id="import-target-choice" hidden><span data-copy>Import into</span><select id="import-course"></select></label>
           <label id="import-name-label" hidden><span data-copy>New course name</span><input id="import-name" type="text" maxlength="255" autocomplete="off" aria-describedby="import-conflict"></label>
           <p id="import-conflict" class="hint" role="status" hidden></p>
@@ -143,7 +224,7 @@
         <div class="import-actions">
           <button id="import-confirm-ai" type="button" disabled hidden data-copy>Import and organize with AI</button>
           <button id="import-confirm" class="secondary" type="button" disabled hidden data-copy>Import only</button>
-          <p class="hint" id="import-ai-disclosure" hidden data-copy>AI organization sends selected text excerpts from this course to ILMU. Original files stay on this device.</p>
+          <p class="hint" id="import-ai-disclosure" hidden data-copy>AI organization sends all extractable text from this course, including future additions, to ILMU. Original files stay on this device. Import only pauses course AI.</p>
           <button id="import-cancel" type="button" class="secondary" hidden data-copy>Cancel import</button>
           <button id="import-retry" type="button" class="secondary" hidden data-copy>Retry failed files</button>
         </div>
@@ -162,26 +243,54 @@
       </section>
       </div>
 
+      </div>
+
       <div id="study-view" class="workspace-column" hidden>
-      <button id="course-add-materials" type="button" class="primary" hidden data-copy>Add materials</button>
+      <div class="study-toolbar">
+        <button id="course-search-shortcut" type="button" aria-haspopup="dialog" aria-controls="course-search-dialog" class="secondary"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.7"/><path d="m13.5 13.5 3.5 3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span><span data-copy>Search course materials</span><kbd class="shortcut-badge" aria-hidden="true">Ctrl+K</kbd></button>
+        <button id="course-add-materials" type="button" class="primary" hidden data-copy>Add materials</button>
+      </div>
       <section id="lesson-coach" class="card lesson-coach" aria-labelledby="lesson-title" hidden>
         <h2 id="lesson-title" tabindex="-1" data-copy>Study a lesson</h2>
         <p id="lesson-intro" class="hint" data-copy>Choose a material or lesson from the left.</p>
         <div class="lesson-actions">
           <button id="lesson-run" type="button" hidden data-copy>Analyze this material</button>
-          <button id="lesson-original" type="button" class="secondary" hidden data-copy>Open original</button>
+          <button id="lesson-reanalyze" type="button" class="secondary" hidden data-copy>Re-analyze</button>
+          <button id="lesson-knowledge" type="button" class="secondary" hidden data-copy>AI Knowledge</button>
+          <button id="lesson-original" type="button" class="secondary" hidden data-copy>Original material</button>
+          <button id="lesson-ask-material" type="button" hidden data-copy>Ask about this material</button>
         </div>
         <p id="lesson-status" class="status" role="status"></p>
-        <ol id="lesson-topics" class="lesson-topic-list"></ol>
-        <div id="lesson-detail" class="lesson-detail"></div>
+        <div id="lesson-topic-tabs" class="lesson-topic-tabs" role="tablist" hidden></div>
+        <nav id="lesson-index" class="lesson-index" aria-labelledby="lesson-index-title" hidden>
+          <h3 id="lesson-index-title" data-copy>Knowledge index</h3>
+          <ol id="lesson-topics" class="lesson-topic-list"></ol>
+        </nav>
+        <div class="lesson-conversation">
+          <div id="lesson-detail" class="lesson-detail" role="log" aria-live="polite"></div>
+          <form id="lesson-chat-form" class="lesson-chat-form" hidden>
+            <label for="lesson-chat-question" class="visually-hidden" data-copy>Ask a follow-up</label>
+            <textarea id="lesson-chat-question" rows="2" maxlength="1200" required></textarea>
+            <button id="lesson-chat-submit" type="submit" data-copy>Send</button>
+          </form>
+        </div>
+        <details id="v10-legacy-quiz" hidden><summary data-copy>Previous local practice</summary>
         <h3 id="lesson-quiz-title" hidden data-copy>Quick quiz</h3>
-        <ol id="lesson-quiz" class="lesson-quiz"></ol>
+        <ol id="lesson-quiz" class="lesson-quiz"></ol></details>
       </section>
-      <p id="study-empty" class="card" data-copy>Import and index materials to study with sources.</p>
+      <section id="study-empty" class="card empty-state">
+        <h2 data-copy>No course yet</h2>
+        <p class="hint" data-copy>Import your lecture slides or load the built-in sample course to explore search, source reading, and study progress.</p>
+        <div class="empty-state-actions">
+          <button id="study-empty-import" type="button" class="primary" data-copy>Import course materials</button>
+          <button id="study-empty-sample" type="button" class="secondary" data-copy>Try sample course</button>
+        </div>
+      </section>
       <section id="original-reader" class="card original-reader" aria-labelledby="original-heading" hidden>
         <h2 id="original-heading" tabindex="-1"></h2>
         <p id="original-status" class="status" role="status"></p>
         <div id="original-controls" class="study-switch"></div>
+        <div id="original-citation-banner" class="original-citation-banner" hidden></div>
         <div id="original-content"></div>
       </section>
       <section id="concept" class="card" aria-labelledby="concept-heading" hidden>
@@ -191,8 +300,12 @@
         <button id="concept-ask" type="button" class="secondary" hidden data-copy>Ask Tutor about this concept</button>
       </section>
 
-      <section id="search" class="search card" hidden>
-        <h2 data-copy>Search course materials</h2>
+      <dialog id="course-search-dialog" class="course-search-dialog" aria-labelledby="course-search-heading">
+      <section id="search" class="search" hidden>
+        <header class="course-search-header">
+          <h2 id="course-search-heading" data-copy>Search course materials</h2>
+          <button id="course-search-close" class="secondary" type="button" data-copy>Close search</button>
+        </header>
         <form id="search-form" class="search-form">
           <label>
             <span data-copy>Query</span>
@@ -214,9 +327,11 @@
           </div>
           <button type="submit" class="primary" data-copy>Search</button>
         </form>
+        <div id="search-suggestions" class="search-suggestions" hidden></div>
         <p id="search-status" class="status" role="status"></p>
         <ul id="search-results" class="search-results" hidden></ul>
       </section>
+      </dialog>
 
       <section id="study" class="card" aria-labelledby="study-heading" hidden>
         <details id="study-practice">
@@ -227,9 +342,20 @@
       </section>
       </div>
       <section id="progress-view" class="card" aria-labelledby="progress-heading" hidden>
-        <h2 id="progress-heading" data-copy>Progress</h2>
+        <div class="progress-header">
+          <h2 id="progress-heading" data-copy>Progress</h2>
+          <button id="progress-export-sheet" type="button" class="secondary" hidden data-copy>Export study sheet</button>
+        </div>
+        <div id="progress-empty" class="empty-state" hidden>
+          <h3 data-copy>Your study progress lives here</h3>
+          <p class="hint" data-copy>Once you have a course, you will see studied concepts, practice quiz results, and questions to review.</p>
+          <div class="empty-state-actions">
+            <button id="progress-empty-import" type="button" class="primary" data-copy>Import course materials</button>
+            <button id="progress-empty-sample" type="button" class="secondary" data-copy>Try sample course</button>
+          </div>
+        </div>
         <div id="lesson-progress"></div>
-        <details class="lesson-history">
+        <details class="lesson-history" hidden>
         <summary data-copy>Previous local practice</summary>
         <p id="progress-summary" role="status"></p>
         <p class="hint" data-copy>Self-assessed progress. Mastery unassessed.</p>
@@ -241,21 +367,24 @@
         <ol id="study-history" class="study-history"></ol>
         </details>
       </section>
-      </div>
 
       <details id="lesson-bot" class="card lesson-bot" hidden>
-        <summary id="lesson-bot-toggle"><span class="lesson-avatar" aria-hidden="true">🦉</span><span class="visually-hidden" data-copy>Study assistant</span></summary>
+        <summary id="lesson-bot-toggle"><span class="lesson-avatar" aria-hidden="true">✦</span><span data-copy>AI Assistant</span></summary>
         <div class="lesson-bot-title">
           <h2 data-copy>Study assistant</h2>
-          <button id="lesson-bot-minimize" type="button" class="secondary" title="Minimize assistant">−<span class="visually-hidden" data-copy>Minimize assistant</span></button>
+          <div class="assistant-actions"><button id="lesson-bot-expand" type="button" class="secondary" aria-pressed="false" title="Expand assistant" aria-label="Expand assistant">⤢</button><button id="lesson-bot-minimize" type="button" class="secondary" title="Minimize assistant">−<span class="visually-hidden" data-copy>Minimize assistant</span></button></div>
         </div>
-        <p class="hint" data-copy>Hi! Ask me about the lesson or topic you are studying.</p>
         <p class="lesson-bot-context" id="lesson-bot-context" aria-live="polite"></p>
+        <button id="lesson-bot-scope" type="button" class="secondary assistant-scope" hidden data-copy>Switch to whole course</button>
+        <label id="lesson-ai-access" hidden><span data-copy>Preview access code</span><input id="lesson-ai-invite" type="password" maxlength="128" autocomplete="off"></label>
+        <div id="lesson-bot-answer" role="log" aria-live="polite"></div>
+        <p id="lesson-bot-status" class="status" role="status"></p>
+        <button id="lesson-bot-settings" type="button" class="secondary bot-settings-cta" hidden data-copy>AI Settings</button>
+        <div id="lesson-bot-prompts" class="bot-prompts"></div>
         <form id="lesson-bot-form" class="search-form">
-          <label><span data-copy>Your question</span><textarea id="lesson-bot-question" rows="3" maxlength="300" required></textarea></label>
-          <button type="submit" data-copy>Ask assistant</button>
+          <label><span class="visually-hidden" data-copy>Your question</span><textarea id="lesson-bot-question" rows="3" maxlength="1200" required></textarea></label>
+          <div class="assistant-compose-actions"><span class="hint" data-copy>Course context · saved on this device</span><button id="lesson-bot-stop" type="button" class="secondary" hidden data-copy>Stop</button><button id="lesson-bot-send" type="submit" data-copy>Send</button></div>
         </form>
-        <div id="lesson-bot-answer" aria-live="polite"></div>
       </details>
 
       <details id="tutor-panel" class="card tutor-drawer" hidden open>
@@ -294,6 +423,7 @@
     </section>
 
     <p id="app-error" class="error" role="alert" hidden></p>
+    <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden></div>
 
   </main>
   <dialog class="course-tour" id="course-tour" aria-labelledby="course-tour-title" aria-describedby="course-tour-body">
@@ -309,6 +439,48 @@
         <button class="secondary" type="button" id="course-tour-skip">Skip</button>
         <button class="secondary" type="button" id="course-tour-back">Back</button>
         <button class="primary" type="button" id="course-tour-next" autofocus>Next</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog class="studio-dialog" id="ai-settings-dialog" aria-labelledby="ai-settings-title">
+    <div class="studio-dialog-content">
+      <header class="studio-dialog-header">
+        <h2 id="ai-settings-title" data-copy>AI Connection & Settings</h2>
+        <button id="ai-settings-close" type="button" class="secondary" data-copy>Close</button>
+      </header>
+      <div id="ai-settings-banner" class="ai-settings-banner" data-ai-state="local">
+        <span class="status-dot" aria-hidden="true"></span>
+        <p id="ai-settings-summary" data-copy>Running in local offline mode. PDF/Word/PPT/Markdown reading, instant search, and originals work privately on your device. Start with ILMU API configured to enable AI.</p>
+      </div>
+      <form id="ai-settings-form" class="ai-settings-form">
+        <label>
+          <span data-copy>Preview access code</span>
+          <input id="ai-settings-invite" type="password" maxlength="128" autocomplete="off">
+        </label>
+        <button id="ai-settings-test" type="submit" class="primary" data-copy>Test & save</button>
+      </form>
+      <p id="ai-settings-feedback" class="status" role="status"></p>
+      <div id="ai-settings-local-tip" class="ai-local-tip">
+        <strong data-copy>How to enable AI locally</strong>
+        <p class="hint" data-copy>Add ILMU_PRODUCT_API_KEY to a local .env file and run npm run start.</p>
+        <pre><code>ILMU_PRODUCT_API_KEY=your_key_here
+npm run start</code></pre>
+      </div>
+    </div>
+  </dialog>
+  <dialog class="studio-dialog" id="ai-consent-dialog" aria-labelledby="ai-consent-title">
+    <div class="studio-dialog-content">
+      <header class="studio-dialog-header">
+        <h2 id="ai-consent-title" data-copy>Allow AI for this course?</h2>
+      </header>
+      <ul class="consent-checklist">
+        <li data-copy>Extracted course text & your questions are sent to ILMU AI to build cited notes and quizzes.</li>
+        <li data-copy>Original PDF, Word, PowerPoint, and note files stay privately on your device.</li>
+        <li data-copy>You can pause or disable course AI at any time.</li>
+      </ul>
+      <div class="studio-dialog-actions">
+        <button id="ai-consent-cancel" type="button" class="secondary" data-copy>Cancel</button>
+        <button id="ai-consent-confirm" type="button" class="primary" data-copy>Allow AI</button>
       </div>
     </div>
   </dialog>

@@ -1,0 +1,100 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [6 0 R 8 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 2261 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (CS101  |  Lab 01: Hashing & Two-Sum Practice) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 1 / 2) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (LAB EXERCISE 1  ·  FROM O\(n^2\) TO O\(n\)) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Optimizing Two-Sum Using a Hash Map) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (Problem: Given an integer array nums and an integer target, return the two distinct) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td (indices \(i, j\) such that nums[i] + nums[j] == target.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 616 Td (-  Brute Force: Check all pairs \(i < j\). Time complexity is O\(n^2\), extra space is O\(1\).) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 600 Td (-  Hash Map Pass: For each x = nums[i], look up complement = target - x in seen map.) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 584 Td (-  Always check if complement is already in seen BEFORE inserting nums[i], so the same) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 58 568 Td (-  element is never paired with itself \(e.g. target = 6 when nums[i] = 3\).) Tj ET
+q 0.961 0.965 0.976 rg 0.86 0.88 0.92 RG 0.8 w 52 426 508 132 re B Q
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 542 Td (def two_sum\(nums, target\):) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 527.5 Td (    seen = {}                       # maps value -> index) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 513 Td (    for i, x in enumerate\(nums\):) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 498.5 Td (        comp = target - x) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 484 Td (        if comp in seen:            # O\(1\) average hash lookup) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 469.5 Td (            return [seen[comp], i]) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 455 Td (        seen[x] = i) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 440.5 Td (    # Time: O\(n\) average | Space: O\(n\) for the hash map) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf Demo Course  |  Source-grounded CS101 Study Material) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 2137 >>
+stream
+q
+0.094 0.094 0.106 rg 0 742 612 50 re f
+0.310 0.275 0.898 rg 0 739 612 3 re f
+BT /F2 9.5 Tf 1 1 1 rg 52 764 Td (CS101  |  Lab 01: Hashing & Two-Sum Practice) Tj ET
+BT /F1 9 Tf 0.80 0.82 0.88 rg 505 764 Td (Page 2 / 2) Tj ET
+Q
+BT /F2 9 Tf 0.310 0.275 0.898 rg 52 708 Td (LAB EXERCISE 2  ·  COLLISION TRACE) Tj ET
+BT /F2 17 Tf 0.035 0.035 0.043 rg 52 688 Td (Tracing Linear Probing & Tombstones) Tj ET
+q 0.894 0.894 0.906 RG 1 w 52 678 m 560 678 l S Q
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 654 Td (Suppose a hash table of size m = 10 uses open addressing with linear probing and) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 638 Td (hash function h\(k\) = k mod 10. Trace inserting keys 12, 22, 32, and 42 in order:) Tj ET
+q 0.961 0.965 0.976 rg 0.86 0.88 0.92 RG 0.8 w 52 525 508 103 re B Q
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 612 Td (Key   h\(k\) = k mod 10   Probe Sequence       Final Slot) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 597.5 Td (---   ---------------   ------------------   ----------) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 583 Td (12    2                 [2]                  Slot 2) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 568.5 Td (22    2                 [2 \(full\) -> 3]      Slot 3) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 554 Td (32    2                 [2, 3 \(full\) -> 4]   Slot 4) Tj ET
+BT /F3 9.5 Tf 0.059 0.090 0.165 rg 64 539.5 Td (42    2                 [2, 3, 4 -> 5]       Slot 5) Tj ET
+q 0.933 0.949 1.000 rg 0.78 0.82 0.99 RG 0.8 w 52 474 508 49 re B Q
+q 0.310 0.275 0.898 rg 52 474 3.5 49 re f Q
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 506 Td (Checkpoint Question: If key 22 is removed from Slot 3 without leaving a tombstone,) Tj ET
+BT /F2 10 Tf 0.192 0.180 0.506 rg 66 490.5 Td (searching for key 42 stops at empty Slot 3 and falsely reports 42 as missing!) Tj ET
+BT /F1 10.5 Tf 0.247 0.247 0.275 rg 52 460 Td (Wait until load factor reaches 0.75 \(8 keys in size 10\), then double table capacity to m = 20.) Tj ET
+q 0.894 0.894 0.906 RG 0.7 w 52 44 m 560 44 l S Q
+BT /F1 8.5 Tf 0.44 0.44 0.48 rg 52 28 Td (LectureShelf Demo Course  |  Source-grounded CS101 Study Material) Tj ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000266 00000 n 
+0000000334 00000 n 
+0000000480 00000 n 
+0000002793 00000 n 
+0000002939 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+5128
+%%EOF

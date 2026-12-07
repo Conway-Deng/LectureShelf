@@ -8,7 +8,7 @@ export function classNumber(fileName) {
   return match ? Number(match[1]) : null;
 }
 
-export function lessonDraft({ file, revision, language, pages, cursor = 0, topic = '', question = '', operation = 'lesson' }) {
+export function lessonDraft({ file, revision, language, pages, cursor = 0, topic = '', question = '', history = [], operation = 'lesson' }) {
   const textPages = pages.filter(({ text }) => text.trim()).flatMap(({ ref, text }) => {
     const characters = Array.from(text.trim());
     if (operation === 'course' || question) return [{ ref, text: characters.slice(0, 180).join('').trim() }];
@@ -22,6 +22,7 @@ export function lessonDraft({ file, revision, language, pages, cursor = 0, topic
   if (cursor >= textPages.length) return null;
   const study = { operation: question ? 'ask' : operation, material: file.fileName.slice(0, 130).toWellFormed().trim(),
     topic: topic.slice(0, 90).toWellFormed().trim(), question: question.trim() };
+  if (question && history.length) study.history = history.slice(-2);
   const binding = { schema: 1, requestId: crypto.randomUUID(), courseId: file.courseId, materialRevision: revision, language };
   const sources = [];
   const references = new Map();
@@ -34,6 +35,7 @@ export function lessonDraft({ file, revision, language, pages, cursor = 0, topic
     references.set(id, ref);
   }
   // Match the Worker's actual serialized budget, including escaped text and multibyte Unicode.
+  if (study.history && !prepareOrganization({ ...binding, study, sources })) delete study.history;
   while (sources.length && !prepareOrganization({ ...binding, study, sources })) references.delete(sources.pop().id);
   const input = parseOrganizationRequest({ ...binding, study, issuedAt: Date.now(), sources,
     consent: { accepted: true, courseId: file.courseId, materialRevision: revision, sourceIds: sources.map(({ id }) => id) } });

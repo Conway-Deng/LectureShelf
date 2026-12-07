@@ -245,3 +245,49 @@ test('PDF reader bounds canvas size and cancels a pending page render', async ()
   await document.dispose();
   assert.equal(destroyed, 1);
 });
+
+test('PDF reader paints highlight rectangles when highlightText matches page text items', async () => {
+  const filled = [];
+  const stroked = [];
+  const ctx = {
+    save() {},
+    restore() {},
+    fillRect(x, y, w, h) { filled.push([x, y, w, h]); },
+    strokeRect(x, y, w, h) { stroked.push([x, y, w, h]); },
+  };
+  const canvas = { getContext: () => ctx };
+  const doc = await loadPdfDocument('course', 'slides.pdf', 'hash', async () => bytes('mock PDF'), {
+    importModule: async () => ({
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          async getPage() {
+            return {
+              getViewport: ({ scale }) => ({
+                width: 600 * scale,
+                height: 800 * scale,
+                scale,
+                transform: [scale, 0, 0, -scale, 0, 800 * scale],
+              }),
+              render() { return { promise: Promise.resolve(), cancel() {} }; },
+              async getTextContent() {
+                return {
+                  items: [
+                    { str: 'Physical Page Anchors', width: 140, height: 12, transform: [12, 0, 0, 12, 48, 700], hasEOL: true },
+                    { str: 'Unrelated line', width: 80, height: 12, transform: [12, 0, 0, 12, 48, 660], hasEOL: true },
+                  ],
+                };
+              },
+            };
+          },
+        }),
+        async destroy() {},
+      }),
+    }),
+  });
+  await doc.renderPage(1, canvas, { highlightText: 'Physical Page Anchors' });
+  assert.equal(filled.length, 1);
+  assert.equal(stroked.length, 1);
+  assert.ok(filled[0][2] > 100 && filled[0][3] > 10);
+  await doc.dispose();
+});

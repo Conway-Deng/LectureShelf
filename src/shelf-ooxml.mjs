@@ -130,18 +130,27 @@ export function openOoxml(bytes, { signal } = {}) {
   validate(boundary === start);
 
   let selectedBytes = 0;
+  async function readDecodedPart(name) {
+    signal?.throwIfAborted();
+    const entry = entries.get(name);
+    if (!entry) return null;
+    const { data, packed, size, crc, method } = entry;
+    validate(size <= MAX_PART_BYTES && selectedBytes + size <= MAX_TOTAL_BYTES, ZIP_LIMIT);
+    selectedBytes += size;
+    const raw = bytes.subarray(data, data + packed);
+    const decoded = method === 0 ? raw : await inflatePart(raw, size, signal);
+    signal?.throwIfAborted();
+    validate(((crcUpdate(0xffffffff, decoded) ^ 0xffffffff) >>> 0) === crc);
+    return decoded;
+  }
   return {
+    async readBinaryPart(name) {
+      const decoded = await readDecodedPart(name);
+      return decoded ? new Uint8Array(decoded) : null;
+    },
     async readTextPart(name) {
-      signal?.throwIfAborted();
-      const entry = entries.get(name);
-      if (!entry) return null;
-      const { data, packed, size, crc, method } = entry;
-      validate(size <= MAX_PART_BYTES && selectedBytes + size <= MAX_TOTAL_BYTES, ZIP_LIMIT);
-      selectedBytes += size;
-      const raw = bytes.subarray(data, data + packed);
-      const decoded = method === 0 ? raw : await inflatePart(raw, size, signal);
-      signal?.throwIfAborted();
-      validate(((crcUpdate(0xffffffff, decoded) ^ 0xffffffff) >>> 0) === crc);
+      const decoded = await readDecodedPart(name);
+      if (!decoded) return null;
       if (decoded[0] === 0xef && decoded[1] === 0xbb && decoded[2] === 0xbf) return decodeUtf8(decoded.subarray(3));
       validate(!decoded.subarray(0, 4).includes(0)
         && !(decoded[0] === 0xff && decoded[1] === 0xfe)

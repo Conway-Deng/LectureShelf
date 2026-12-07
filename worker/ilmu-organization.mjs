@@ -1,7 +1,7 @@
 import { parseOrganizationResult, resolveDeclaredTitle } from '../src/shelf-organization-contract.mjs';
-import { lessonProviderResult } from '../src/shelf-lesson-contract.mjs';
+import { assessmentProviderResult, compactAnalysisResult, isCourseAI, lessonProviderResult } from '../src/shelf-lesson-contract.mjs';
 import { readBoundedJson } from './bounded-json.mjs';
-import { ILMU_MODEL, ILMU_URL } from './ilmu-mock.mjs';
+import { ILMU_URL } from './ilmu-mock.mjs';
 
 import { MAX_OUTPUT_TOKENS, prepareOrganization } from '../src/shelf-organization-wire.mjs';
 
@@ -18,15 +18,16 @@ export function organizationConfigIssue(env) {
   return null;
 }
 
-function measuredTokens(usage, inputTokens) {
+function measuredTokens(usage, inputTokens, outputTokens) {
   if (!Number.isSafeInteger(usage?.prompt_tokens) || usage.prompt_tokens <= 0
       || usage.prompt_tokens > inputTokens || !Number.isSafeInteger(usage.completion_tokens)
-      || usage.completion_tokens <= 0 || usage.completion_tokens > MAX_OUTPUT_TOKENS
+      || usage.completion_tokens <= 0 || usage.completion_tokens > outputTokens
       || usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens) return undefined;
   return usage.total_tokens;
 }
 
 export async function runOrganization(prepared, input, key, transport = (url, init) => fetch(url, init)) {
+  const modern = isCourseAI(input.study);
   const controller = new AbortController();
   let timer;
   async function complete() {
@@ -37,20 +38,25 @@ export async function runOrganization(prepared, input, key, transport = (url, in
       redirect: 'error',
       signal: controller.signal,
     });
-    if (!response.ok || response.redirected) return { reason: 'provider_unavailable' };
-    const wire = await readBoundedJson(response, MAX_RESPONSE_BYTES, controller.signal);
+    if (!response.ok || response.redirected) {
+      const status=response.status;
+      return {reason:modern && status===429?'provider_rate_limit':modern && [401,403].includes(status)?'provider_auth':input.study?.operation==='analyze' && status===413?'provider_context':input.study?.operation==='analyze' && [400,404,422].includes(status)?'provider_bad_request':'provider_unavailable'};
+    }
+    const wire = await readBoundedJson(response, modern ? 65536 : MAX_RESPONSE_BYTES, controller.signal);
     const choice = wire?.choices?.[0];
+    if ((input.study?.operation === 'analyze' || input.study?.assessment) && choice?.finish_reason === 'length') return {reason:'response_truncated'};
     const message = choice?.message;
-    if (wire?.object !== 'chat.completion' || wire.model !== ILMU_MODEL || !Array.isArray(wire.choices)
+    if (wire?.object !== 'chat.completion' || wire.model !== prepared.model || !Array.isArray(wire.choices)
         || wire.choices.length !== 1 || choice?.index !== 0 || choice.finish_reason !== 'stop'
         || message?.role !== 'assistant' || typeof message.content !== 'string'
         || message.refusal || message.tool_calls != null || message.function_call != null
         || message.annotations?.length || wire.web_search != null) return { reason: 'invalid_response' };
     try {
-      const content = JSON.parse(message.content);
+      const raw = modern ? message.content.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n?```$/iu,'$1') : message.content;
+      const content = JSON.parse(raw);
       if (input.study) {
-        const studied = lessonProviderResult(content, input);
-        return studied ? { result: studied, tokens: measuredTokens(wire.usage, prepared.inputTokens) } : { reason: 'invalid_response' };
+        const studied = input.study.assessment ? assessmentProviderResult(content,input) : compactAnalysisResult(content, input) || lessonProviderResult(content, input);
+        return studied ? { result: studied, tokens: measuredTokens(wire.usage, prepared.inputTokens, prepared.outputTokens ?? MAX_OUTPUT_TOKENS) } : { reason: 'invalid_response' };
       }
       if (typeof content?.suggestedTitle === 'string') {
         const title = resolveDeclaredTitle(content.suggestedTitle, input.sources);
@@ -58,14 +64,14 @@ export async function runOrganization(prepared, input, key, transport = (url, in
         content.suggestedTitle = title;
       }
       const result = parseOrganizationResult(content, input);
-      return result ? { result, tokens: measuredTokens(wire.usage, prepared.inputTokens) } : { reason: 'invalid_response' };
+      return result ? { result, tokens: measuredTokens(wire.usage, prepared.inputTokens, prepared.outputTokens ?? MAX_OUTPUT_TOKENS) } : { reason: 'invalid_response' };
     } catch {
       return { reason: 'invalid_response' };
     }
   }
   try {
     const timeout = new Promise((resolve) => {
-      timer = setTimeout(() => resolve({ reason: 'timeout' }), TIMEOUT_MS);
+      timer = setTimeout(() => resolve({ reason: 'timeout' }), modern ? (input.study.operation === 'analyze' ? 90000 : 40000) : TIMEOUT_MS);
     });
     return await Promise.race([timeout, complete()]);
   } catch {
