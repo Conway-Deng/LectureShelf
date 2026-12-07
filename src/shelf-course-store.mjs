@@ -26,6 +26,20 @@ export function createCourseStore() {
   return {
     load(courseId) { return transaction('readonly', (store, done) => { const request = store.getAll(); request.onsuccess = () => done(request.result.filter(row => row.courseId === courseId)); }); },
     put(courseId,type,id,value) { return transaction('readwrite', store => { store.put({ key: key(courseId,type,id), courseId,type,id,value }); }); },
+    putIfAbsent(courseId, type, id, value) {
+      return transaction('readwrite', (store, done) => {
+        const recordKey = key(courseId, type, id);
+        const request = store.get(recordKey);
+        request.onsuccess = () => {
+          if (request.result) {
+            done(request.result.value);
+            return;
+          }
+          store.add({ key: recordKey, courseId, type, id, value });
+          done(value);
+        };
+      });
+    },
     remove(courseId,type,id) { return transaction('readwrite', store => { store.delete(key(courseId,type,id)); }); },
     deleteCourse(courseId) { return transaction('readwrite', store => { const cursor = store.openCursor(); cursor.onsuccess = () => { const row = cursor.result; if (!row) return; if (row.value.courseId === courseId) row.delete(); row.continue(); }; }); },
   };

@@ -53,22 +53,36 @@ export async function requestCourseAnalysis(draft, invite, { fetcher = globalThi
     topics: result.topics.map(({ text, evidence }) => ({ title: text, ref: references.get(evidence.sourceId) })) };
 }
 
-export async function openOrganizationRequest(input, invite, { fetcher = globalThis.fetch, signal } = {}) {
+function organizationPost(fetcher,invite,signal) {
+  const headers = { 'Content-Type': 'application/json', ...(invite && { 'X-Tutor-Invite': invite }) };
+  return (path,body,extra) => fetcher(path,{method:'POST',headers:{...headers,...extra},
+    cache:'no-store',redirect:'error',credentials:'same-origin',signal,body});
+}
+
+// Report Worker readiness without asking ILMU to generate anything.
+export async function probeCourseAIConnection({invite='',fetcher=globalThis.fetch,signal,
+  local=!globalThis.location || ['127.0.0.1','localhost'].includes(globalThis.location.hostname)} = {}) {
   let sessionFailed = false;
-  if (!invite) {
+  if (local && !invite) {
     const session = await fetcher(LOCAL_STUDY_SESSION, { method: 'POST', credentials: 'same-origin', redirect: 'error', signal }).catch(() => null);
     sessionFailed = !session?.ok;
   }
-  const headers = { 'Content-Type': 'application/json', ...(invite && { 'X-Tutor-Invite': invite }) };
-  const send = (path, body, extra) => fetcher(path, { method: 'POST', headers: { ...headers, ...extra },
-    cache: 'no-store', redirect: 'error', credentials: 'same-origin', signal, body });
-  const ready = await send(ORGANIZATION_READINESS_API);
-  const readyPayload = await ready.json().catch(() => null);
-  if (!ready.ok || readyPayload?.status !== 'ready') {
-    return readyPayload?.reason
-      ? { status: 'disabled', reason: readyPayload.reason }
-      : sessionFailed ? { status: 'disabled', reason: 'local_session' } : { status: 'disabled' };
+  try {
+    const response = await organizationPost(fetcher,invite,signal)(ORGANIZATION_READINESS_API);
+    const payload = await response.json().catch(() => null);
+    if (response.ok && payload?.status === 'ready') return {status:'ready'};
+    const reason = payload?.reason || (sessionFailed ? 'local_session' : undefined);
+    return {status:'disabled',...(reason && {reason})};
+  } catch(error) {
+    if (signal?.aborted) throw error;
+    return {status:'disabled',reason:'network'};
   }
+}
+
+export async function openOrganizationRequest(input, invite, { fetcher = globalThis.fetch, signal } = {}) {
+  const ready = await probeCourseAIConnection({invite,fetcher,signal});
+  if (ready.status !== 'ready') return ready;
+  const send = organizationPost(fetcher,invite,signal);
   const body = JSON.stringify(input);
   const approval = await send(ORGANIZATION_CONSENT_API, body);
   if (!approval.ok) return { status: 'error', reason: await approval.json().then(value => value.reason, () => undefined) };
