@@ -3729,6 +3729,247 @@ body:has(#auth-gate:not([hidden])) #ai-status-pill {
   border-style: solid;
 }
 
+/* Responsive Scaling & Multi-Viewport Proportion System */
+.shell {
+  max-width: 88rem;
+  padding: clamp(.5rem, 1.2vh, .85rem) clamp(.65rem, 2vw, 1.75rem) clamp(3.5rem, 7vh, 5rem);
+}
+
+.app:not([hidden]) {
+  margin-top: clamp(.5rem, 1.2vh, .85rem);
+  gap: clamp(.65rem, 1.4vw, 1.15rem);
+}
+
+.study-toolbar {
+  margin-bottom: .5rem;
+}
+
+.lesson-coach,
+.original-reader {
+  padding: clamp(.85rem, 1.6vw, 1.25rem) clamp(.9rem, 1.8vw, 1.35rem);
+}
+
+.original-reader canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
+#original-content {
+  padding: clamp(.55rem, 1.3vw, 1rem);
+}
+
+.auth-gate:not([hidden]) {
+  min-height: calc(100dvh - 5.5rem);
+  padding: clamp(.75rem, 3vh, 2.25rem) 0 1.5rem;
+}
+
+.course-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19.5rem), 1fr));
+}
+
+.course-card-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: .38rem;
+  padding-top: .5rem;
+}
+
+.course-card-actions button {
+  white-space: nowrap;
+  min-height: 2rem;
+  padding: .28rem .65rem;
+  font-size: .8rem;
+}
+
+.course-card-actions .course-delete {
+  margin-inline-start: auto;
+}
+
+@media (min-width: 860px) {
+  #course-navigation-toggle {
+    display: none;
+  }
+  .workspace-header {
+    position: sticky;
+    top: .5rem;
+    grid-template-columns: auto 1fr auto;
+    gap: .35rem .5rem;
+    min-height: 2.85rem;
+    padding: .32rem .6rem;
+    margin-bottom: .6rem;
+  }
+  .workspace-header h1 {
+    font-size: 1rem;
+    gap: .42rem;
+    white-space: nowrap;
+  }
+  .workspace-nav {
+    grid-column: auto;
+    order: 0;
+    justify-content: center;
+    flex-wrap: nowrap;
+    gap: .12rem;
+  }
+  .workspace-nav > button,
+  .workspace-nav > button[aria-current="page"],
+  .workspace-nav > button:not([aria-current="page"]):not(:hover) {
+    flex: 0 0 auto;
+    padding: .26rem .54rem;
+    font-size: .81rem;
+    min-height: 2rem;
+    white-space: nowrap;
+    gap: .3rem;
+  }
+  .header-utilities {
+    gap: .28rem;
+    flex-shrink: 0;
+  }
+  .header-utilities #course-tour-help {
+    padding: .24rem .48rem;
+    font-size: .78rem;
+    white-space: nowrap;
+  }
+  .auth-sign-out {
+    padding: .18rem .5rem;
+    font-size: .76rem;
+    white-space: nowrap;
+  }
+  .app[data-view="study"]:not([hidden]),
+  .app[data-view="progress"]:not([hidden]) {
+    grid-template-columns: minmax(12.75rem, 15.25rem) minmax(0, 1fr);
+    align-items: start;
+  }
+  .app[data-view="study"] #course-sidebar,
+  .app[data-view="progress"] #course-sidebar {
+    grid-column: 1;
+    grid-row: 1;
+    position: sticky;
+    top: 4.05rem;
+    max-height: calc(100dvh - 4.75rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .app[data-view="study"] #study-view,
+  .app[data-view="study"][data-materials="true"] #workspace-admin-column {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .app[data-view="progress"] #progress-view {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+
+@media (min-width: 860px) and (max-width: 1099px) {
+  .workspace-nav .nav-icon {
+    display: none;
+  }
+  .app[data-view="study"]:not([hidden]),
+  .app[data-view="progress"]:not([hidden]) {
+    grid-template-columns: minmax(12rem, 13.75rem) minmax(0, 1fr);
+  }
+  .app[data-view="study"][data-split="true"][data-reader="true"] #study-view {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app[data-view="study"][data-split="true"][data-reader="true"] #lesson-coach,
+  .app[data-view="study"][data-split="true"][data-reader="true"] #original-reader {
+    grid-column: 1;
+    max-height: none;
+    min-height: 0;
+    overflow: visible;
+  }
+}
+
+@media (min-width: 1100px) {
+  .app[data-view="study"][data-split="true"][data-reader="true"] #lesson-coach,
+  .app[data-view="study"][data-split="true"][data-reader="true"] #original-reader {
+    max-height: calc(100dvh - 7.15rem);
+    min-height: min(30rem, calc(100dvh - 7.5rem));
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+@media (max-height: 740px) and (min-width: 1100px) {
+  .shell {
+    padding-top: .4rem;
+    padding-bottom: 2.5rem;
+  }
+  .workspace-header {
+    top: .35rem;
+    margin-bottom: .45rem;
+  }
+  .app[data-view="study"] #course-sidebar,
+  .app[data-view="progress"] #course-sidebar {
+    top: 3.7rem;
+    max-height: calc(100dvh - 4.2rem);
+  }
+  .app[data-view="study"][data-split="true"][data-reader="true"] #lesson-coach,
+  .app[data-view="study"][data-split="true"][data-reader="true"] #original-reader {
+    max-height: calc(100dvh - 6.4rem);
+    min-height: min(24rem, calc(100dvh - 6.8rem));
+  }
+}
+
+@media (max-width: 859px) {
+  .workspace-header {
+    position: static;
+    grid-template-columns: 1fr auto;
+    gap: .4rem .5rem;
+    padding: .42rem .58rem;
+    margin-bottom: .55rem;
+  }
+  .workspace-nav {
+    grid-column: 1 / -1;
+    order: 3;
+    justify-content: stretch;
+    gap: .18rem;
+  }
+  .workspace-nav > button {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: .28rem .4rem;
+    font-size: .8rem;
+    min-height: 2rem;
+  }
+  .app[data-view="study"]:not([hidden]),
+  .app[data-view="progress"]:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app[data-view="study"] #course-sidebar,
+  .app[data-view="study"] #study-view,
+  .app[data-view="study"][data-materials="true"] #workspace-admin-column,
+  .app[data-view="progress"] #course-sidebar,
+  .app[data-view="progress"] #progress-view {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  #course-sidebar {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+  #lesson-coach,
+  #original-reader {
+    max-height: none;
+    min-height: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .workspace-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .course-card-actions {
+    flex-wrap: wrap;
+  }
+}
+
+
 
 
 
