@@ -261,7 +261,7 @@ test('follow-up grade and variant bind the original page and tolerate redundant 
   assert.ok(normalized);
   assert.equal(assessmentProviderResult({...payload,requestId:'wrong'},draft.input),null);
   assert.equal(assessmentProviderResult({...payload,result:assessment==='grade'?{...score,sourceId:'s2'}:[{...variant,sourceId:'s2'}]},draft.input),null);
-  assert.equal(assessmentProviderResult({...payload,result:assessment==='grade'?{...score,feedback:{trim:'invalid'}}:[variant,variant]},draft.input),null);
+  assert.equal(assessmentProviderResult({...payload,result:assessment==='grade'?{...score,feedback:{trim:'invalid'}}:[{...variant,rubric:[]},null]},draft.input),null);
   const checked=await sendCourseAI(draft,'test-invite',{fetcher:async path=>Response.json(path.endsWith('/readiness')?{status:'ready'}:path.endsWith('/consent')?{grant:'g'}:normalized)});
   assert.deepEqual(checked.sources[0],{sourceId:'s1',ref,quote});
   if(assessment==='grade')assert.ok(parseGrade(checked));
@@ -273,6 +273,52 @@ test('follow-up grade and variant bind the original page and tolerate redundant 
   }
  }
  assert.equal(practiceFollowupDraft({...args,assessment:'grade',topic:{...args.topic,quote:'invented text'}}),null);
+});
+
+test('variant provider responses recover known format drift and still select a distinct verified item',async()=>{
+ const {practiceFollowupDraft,sendCourseAI}=await import('../src/shelf-course-engine.mjs');
+ const {assessmentProviderResult}=await import('../src/shelf-lesson-contract.mjs');
+ const {prepareOrganization,runOrganization}=await import('../worker/ilmu-organization.mjs');
+ const [original]=parsePractice(result([question]));
+ const draft=practiceFollowupDraft({map:{courseId:ref.courseId,materialRevision:'b'.repeat(64),files:[{...ref,status:'indexed'}]},courseName:'Logic',language:'en',
+  question:'Write a comparable question.',fullPassages:[{ref,text:evidence.quote}],topic:{ref,title:'Implication',quote:evidence.quote},assessment:'variant'});
+ const good={kind:'true_false',prompt:'Can false Q alone make P → Q false?',answer:' False ',explanation:'P must also be true.',sourceId:'s1'};
+ const duplicate={...good,prompt:original.prompt};
+ const wrongSource={...good,sourceId:'s2'};
+ for(const [provider,answer] of [
+  [{result:{...good,answer:'TRUE',prompt:'If P is true and Q is false, is the implication false?'}},true],
+  [{result:[wrongSource,duplicate,{...good,answer:'no'},good]},false],
+ ]) {
+  const prepared=prepareOrganization(draft.input);
+  const wire=await runOrganization(prepared,draft.input,'fixture-token-value',async()=>Response.json({object:'chat.completion',model:prepared.model,
+   choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(provider)}}]}));
+  assert.ok(wire.result,wire.reason);
+  const checked=await sendCourseAI(draft,'test-invite',{fetcher:async path=>Response.json(path.endsWith('/readiness')?{status:'ready'}:path.endsWith('/consent')?{grant:'g'}:wire.result)});
+  const variant=verifiedVariant([original],original,checked);
+  assert.equal(variant.answer,answer);
+  assert.equal(variant.variantOf,original.id);
+  assert.deepEqual(variant.ref,ref);
+  assert.equal(variant.quote,evidence.quote);
+ }
+ assert.equal(assessmentProviderResult({result:[wrongSource]},draft.input),null);
+ assert.equal(assessmentProviderResult({result:{...good,answer:'maybe'}},draft.input),null);
+ const bare={kind:'short_answer',prompt:'When is an implication false?',answer:'True P and false Q.',explanation:'Only one assignment falsifies it.',sourceId:'s1',shortRubric:['State the value of P and Q.']};
+ const bareResult=assessmentProviderResult(bare,draft.input);
+ assert.deepEqual(JSON.parse(bareResult.answer)[0].rubric,bare.shortRubric);
+ const {shortRubric,...answerOnly}=bare;
+ const recovered=assessmentProviderResult({result:[answerOnly]},draft.input);
+ assert.deepEqual(JSON.parse(recovered.answer)[0].rubric,[bare.answer]);
+ assert.equal(assessmentProviderResult({result:[{...answerOnly,rubric:[]}]},draft.input),null);
+ assert.equal(assessmentProviderResult({result:[{...answerOnly,answer:'x'.repeat(351)}]},draft.input),null);
+ assert.equal(assessmentProviderResult({...bare,sourceId:'s2'},draft.input),null);
+ assert.equal(assessmentProviderResult({...bare,requestId:'other-id'},draft.input),null);
+ const whole={...draft.input,study:{...draft.input.study,assessment:'lesson-practice'}};
+ assert.equal(assessmentProviderResult(bare,whole),null);
+ assert.equal(assessmentProviderResult({result:[answerOnly]},whole),null);
+ assert.equal(assessmentProviderResult({result:good},whole),null);
+ assert.equal(assessmentProviderResult({result:[good]},whole),null);
+ const many=Array.from({length:6},(_,index)=>({...good,prompt:`Evaluate implication scenario ${index+1}.`}));
+ assert.equal(JSON.parse(assessmentProviderResult({result:many},draft.input).answer).length,5);
 });
 
 test('practice reads older excerpts at complete boundaries and recognizes only explicit non-answers',async()=>{
@@ -316,12 +362,17 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  const records=[{type:'permission',id:'full-text-v6',value:'auto'},{type:'file-v8',id:fileIdentity(file),value:{...blankAnalysis(),next:1,total:1,topics:[{title:'Implication',explanation:q.explanation,ref:page,quote:q.quote}]}},{type:'practice-v10',id:key,value:{id:'practice',questions:[q,{...q,id:'2',prompt:'Give an assignment that falsifies the implication.'}],answers:{1:{input:'The antecedent is true.',status:'pending'}},index:0}}];
  const saved=records.at(-1);
  const storage={load:async()=>records,put:async(_course,type,id,value)=>{const row=records.find(row=>row.type===type&&row.id===id);assert.ok(row);row.value=structuredClone(value);}};
- let calls=0;
+ let calls=0,variantCalls=0;
  globalThis.fetch=async(url,options)=>{
   if(url==='/api/local-study-session')return new Response(null,{status:204});
   if(url.endsWith('/readiness'))return Response.json({status:'ready'});
   if(url.endsWith('/consent'))return Response.json({grant:'g'});
   const input=JSON.parse(options.body);
+  if(input.study.assessment==='variant'){
+   const duplicate='Give an assignment that falsifies the implication.';
+   const prompt=++variantCalls===1?duplicate:'Does a false antecedent ever make implication false?';
+   return Response.json(assessmentProviderResult({result:{kind:'true_false',prompt,answer:'false',explanation:q.explanation,sourceId:'s1'}},input));
+  }
   assert.equal(input.study.assessment,'grade');
   if(++calls<=2)return Response.json({reason:'invalid_response'},{status:503});
   return Response.json(assessmentProviderResult({result:{status:'partial',feedback:'Include a false consequent.',sourceId:'s1'}},input));
@@ -345,4 +396,9 @@ test('saved practice recovers after two malformed score replies and keeps Next q
  assert.equal(calls,3);
  assert.equal(saved.value.answers[2].status,'incorrect');
  assert.ok(find('lesson-detail',q.explanation));
+ await find('lesson-detail','Try a similar question').click();
+ assert.equal(variantCalls,2);
+ assert.equal(saved.value.questions.length,3);
+ assert.equal(saved.value.questions.at(-1).variantOf,'2');
+ assert.equal(saved.value.questions.at(-1).answer,false);
 });

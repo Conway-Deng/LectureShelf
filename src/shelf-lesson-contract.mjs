@@ -252,6 +252,10 @@ function assessmentEnvelope(value, input) {
 
 export function assessmentProviderResult(value, input) {
   const mode = input.study.assessment;
+  if (mode === 'variant' && value && !Object.hasOwn(value,'result') && Object.hasOwn(value,'kind')) {
+    const {kind,prompt,explanation,answer,sourceId,options,rubric,short_rubric,shortRubric,quote,...metadata}=value;
+    value={...metadata,result:{kind,prompt,explanation,answer,sourceId,options,rubric,short_rubric,shortRubric,quote}};
+  }
   if (!mode || !assessmentEnvelope(value,input)) return null;
   if (mode === 'lesson-practice' || mode === 'variant') return bindLessonPractice(value,input);
   if (mode === 'grade' && (Object.hasOwn(value.result ?? {},'sourceId') || !Object.hasOwn(value,'evidence'))) {
@@ -297,9 +301,11 @@ function boundAssessmentResult(input,result,evidence) {
 // The model chooses an allowed ID; the server supplies the original quotation.
 function bindLessonPractice(value, input) {
   const variant = input.study.assessment === 'variant';
-  if (!Array.isArray(value.result) || value.result.length > (variant?1:5)) return null;
+  const candidates = Array.isArray(value.result) ? value.result
+    : variant && value.result && typeof value.result === 'object' ? [value.result] : null;
+  if (!candidates || (!variant && candidates.length > 5)) return null;
   const evidence = new Map(), prompts = new Set(), result = [];
-  for (const q of value.result) {
+  for (const q of candidates.slice(0,5)) {
     const source = q && (variant || Object.hasOwn(q,'sourceId')) && approvedAssessmentSource(input,q.sourceId);
     const quote = source?.excerpt;
     const prompt = typeof q?.prompt === 'string' ? q.prompt.trim() : '';
@@ -317,10 +323,14 @@ function bindLessonPractice(value, input) {
       question.options = q.options;
       question.answer = answer;
     } else if (q.kind === 'true_false') {
-      if (typeof q.answer !== 'boolean') continue;
-      question.answer = q.answer;
+      const booleanText = variant && typeof q.answer === 'string' ? q.answer.trim().toLowerCase() : '';
+      const answer = booleanText === 'true' ? true : booleanText === 'false' ? false : q.answer;
+      if (typeof answer !== 'boolean') continue;
+      question.answer = answer;
     } else if (q.kind === 'short_answer') {
-      const rawRubric = q.rubric ?? q.short_rubric;
+      // When a variant carries only a concise reference answer, grade against that answer.
+      const fallbackRubric = variant && validText(q.answer,350) ? [q.answer] : undefined;
+      const rawRubric = q.rubric ?? q.short_rubric ?? (variant ? q.shortRubric ?? fallbackRubric : undefined);
       const rubric = typeof rawRubric === 'string' ? [rawRubric.trim()] : rawRubric;
       if (!validText(q.answer,900) || !Array.isArray(rubric) || !rubric.length || rubric.length > 6
           || !rubric.every(point=>validText(point,350))) continue;

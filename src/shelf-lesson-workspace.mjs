@@ -638,11 +638,13 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     } catch {p.error=t('Could not save practice.');}
     finally {p.scoring=false;if(practiceCurrent(p))render();}
   }
-  async function followupPractice(p,question,assessment,original) {
+  async function followupPractice(p,question,assessment,original,selectVariant=null) {
     const topic={title:original.prompt,ref:original.ref,quote:original.quote};
     let result=await requestPractice(p,question,assessment,topic);
-    if(practiceCurrent(p)&&retryablePracticeResponse(result?.reason)){
-      result=await requestPractice(p,question+' Return only the requested JSON fields.',assessment,topic);
+    if(practiceCurrent(p)&&(retryablePracticeResponse(result?.reason)||(selectVariant&&result?.status==='ready'&&!selectVariant(result)))){
+      const reminder=selectVariant?' Use a different example from the original. Return exactly one question in the result array.'
+        :' Return only the requested JSON fields.';
+      result=await requestPractice(p,question+reminder,assessment,topic);
     }
     return result;
   }
@@ -653,10 +655,11 @@ export function createLessonWorkspace({ getScope, loadPages, openSource, openOri
     p.retesting=true;p.error='';p.errorReason='';render();
     try {
       const question=practicePrompt(language(),original.prompt,original);
-      const result=await followupPractice(p,question,'variant',original);
+      const selectVariant=result=>verifiedVariant(p.record.questions,original,result);
+      const result=await followupPractice(p,question,'variant',original,selectVariant);
       if (!practiceCurrent(p) || result?.status === 'cancelled') return;
       if (result?.status !== 'ready') { p.errorReason=result?.reason||'disabled';p.error=textStatus(p.errorReason);return; }
-      const variant=verifiedVariant(p.record.questions,original,result);
+      const variant=selectVariant(result);
       if (!variant || !currentRef(variant.ref)) { p.errorReason='invalid_response';p.error=t('Could not generate a verified variant. Retry.');return; }
       const index = p.record.questions.length;
       if(await storePractice(p,{...p.record,questions:[...p.record.questions,variant],index})){p.index=index;p.input=null;p.reason='';}

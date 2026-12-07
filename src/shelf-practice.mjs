@@ -83,7 +83,7 @@ export function lessonPracticePrompt(language, focused, fallback = false) {
 }
 
 export function practicePrompt(language, titles, variant) {
-  if (variant) return `Reply in ${languageName(language)}. Write one new technical question testing the concept of the original question with a different scenario or values. The source ID is s1. Original question: ${short(variant.prompt,350)}. Original explanation: ${short(variant.explanation,300)}`;
+  if (variant) return `Reply in ${languageName(language)}. Write one new technical question of type ${variant.kind} that tests the same concept with different values or a different scenario. Include a rubric array for short_answer. The source ID is s1. Original question: ${short(variant.prompt,350)}. Original explanation: ${short(variant.explanation,300)}`;
   const instruction = 'Generate 3 substantive technical questions (using single_choice, true_false, and short_answer) testing core definitions, reasoning, proof/tactic choices, code/formula evaluation, or edge cases.';
   return `Reply in ${languageName(language)}. ${instruction} FORBID administrative/syllabus questions (never ask about topic lists, software versions/installation, or allowed-tactics/lab rules). Write clean, self-contained technical stems with plausible misconception distractors. Ground citations in the supplied excerpts (and broader domain precision where helpful). The result field is a JSON array. Each item is {kind,prompt,options,answer,rubric,explanation,quote}. For single_choice, answer is a zero-based index; for true_false, a boolean; for short_answer, a reference answer string and rubric array. Each quote must be an exact substring of a top-level evidence quote. Include top-level evidence. Avoid duplicate prompts. Core concepts: ${short(titles, 280)}`;
 }
@@ -95,12 +95,10 @@ export function gradePrompt(language, question, answer) {
 export const retryablePracticeResponse = reason => ['invalid_response','response_truncated','provider_context','input_limit'].includes(reason);
 
 export function verifiedVariant(questions, original, result) {
-  const items = parsePractice(result);
-  if (items?.length !== 1) return null;
-  const [item] = items;
-  const sameSource = item.ref.courseId === original.ref.courseId && item.ref.fileName === original.ref.fileName
-    && item.ref.hash === original.ref.hash && item.ref.kind === original.ref.kind && item.ref.number === original.ref.number;
   const normalized = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  return sameSource && !questions.some(question => normalized(question.prompt) === normalized(item.prompt))
-    ? { ...item, id: 'variant-' + original.id, variantOf: original.id } : null;
+  const seen = new Set([original,...questions].map(question=>normalized(question.prompt)));
+  const item = parsePractice(result)?.find(({ref,prompt})=>ref.courseId===original.ref.courseId
+    && ref.fileName===original.ref.fileName && ref.hash===original.ref.hash && ref.kind===original.ref.kind
+    && ref.number===original.ref.number && !seen.has(normalized(prompt)));
+  return item ? { ...item, id: 'variant-' + original.id, variantOf: original.id } : null;
 }
